@@ -4,6 +4,9 @@
 [ui]
 sidebar_width = 36
 
+[ui.toast]
+delivery = "herdr"  # alerts when a session needs you, or when a reply couldn't be sent
+
 [keys]
 # Option+number opens that agent in the bottom-left panel.
 focus_agent = ["alt+1..9", "prefix+alt+1..9"]
