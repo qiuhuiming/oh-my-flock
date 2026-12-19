@@ -1,8 +1,8 @@
 id = "local.argus"
 name = "Argus"
-version = "0.3.0"
+version = "0.4.0"
 min_herdr_version = "0.9.0"
-description = "Claude Code and Codex background sessions in the bottom-left agent panel, with shortcuts"
+description = "Claude Code and Codex background sessions in the bottom-left agent panel, and a list to act on them"
 platforms = ["macos", "linux"]
 
 # Keeps the panel up to date. Starts a watcher and returns; a second watcher exits at once.
@@ -16,13 +16,8 @@ command = ["python3", "argus.py", "watch", "--detach"]
 
 [[actions]]
 id = "open"
-title = "Agent panel: shortcuts"
+title = "Agents: list, reply, archive"
 command = ["python3", "argus.py", "open"]
-
-[[actions]]
-id = "all"
-title = "Agent panel: all sessions"
-command = ["python3", "argus.py", "open", "--all"]
 
 [[actions]]
 id = "toggle-tree"

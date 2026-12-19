@@ -443,33 +443,41 @@ def pane_reply(s: dict, text: str, pane: str) -> None:
 
 # ------------------------------------------------------------------ archive and delete
 
-def refusal(action: str, s: dict) -> str | None:
+def refusal(action: str, s: dict, panes: list[str]) -> str | None:
     """Why this session can't be archived or deleted, or None if it can."""
-    if s["tool"] not in ("claude", "codex") or not s.get("id"):
-        return f"Only Claude and Codex sessions can be {action}d here. Close its tab instead."
-    if not s["background"]:
-        return "This session is open in a terminal. Exit it there first."
     if action == "delete" and s["tool"] == "claude":
         return "Claude has no permanent delete. Press x to archive it; the conversation is kept."
+    if action == "delete" and (s["tool"] != "codex" or not s.get("id")):
+        return "Only Codex sessions can be deleted here. Press x to close it."
+    if not s.get("background") and not panes:
+        return "It's open in a terminal outside herdr. Exit it there first."
     return None
 
 
-def question(action: str, s: dict, title: str) -> str:
+def verb(action: str, s: dict) -> str:
+    """Without a record to move, as for Pi, or Claude in a plain terminal, archiving is only closing."""
+    if action == "delete":
+        return "Delete"
+    return "Archive" if s.get("id") and (s.get("background") or s["tool"] == "codex") else "Close"
+
+
+def question(action: str, s: dict, title: str, state: str, places: list[str]) -> str:
     """Name and y/n come first, so they stay visible however small the window is."""
-    ask = "Permanently delete" if action == "delete" else "Archive"
-    notes = ["This can't be undone." if action == "delete" else "The conversation is kept."]
-    if s["state"] == "working":
-        notes.insert(0, "It's still working and will be stopped.")
-    if s["tool"] == "claude":
+    what = verb(action, s)
+    notes = ["It's still working and will be stopped."] if state == "working" else []
+    if places:
+        notes.append(f"Also closes {' and '.join(places)}." if what != "Close" else f"Closes {' and '.join(places)}.")
+    if action == "delete":
+        notes.append("This can't be undone.")
+    elif s.get("id"):
+        notes.append("The conversation is kept.")
+    if s["tool"] == "claude" and s.get("background"):
         notes.append("Its worktree, if it has one, is removed.")
-    return f"{ask} “{clip(title, 30)}”? y/n  " + " ".join(notes)
+    return f"{'Permanently delete' if action == 'delete' else what} “{clip(title, 30)}”? y/n  " + " ".join(notes)
 
 
 def remove(action: str, s: dict) -> str:
-    """Archive or delete. Returns what happened; raises RuntimeError if it didn't."""
-    why = refusal(action, s)
-    if why:
-        raise RuntimeError(why)
+    """Archive or delete the record. Returns what happened; raises RuntimeError if it didn't."""
     if s["tool"] == "claude":
         # Never pass the discard/force flags: claude refuses when the worktree has unsaved work.
         r = subprocess.run(["claude", "rm", s["short"]], capture_output=True, text=True, timeout=60,

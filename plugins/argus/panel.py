@@ -15,6 +15,7 @@ from pathlib import Path
 
 import herdr
 import store
+import sources
 from sources import DAY, collect
 from text import clean, clip, short_dir
 
@@ -133,8 +134,7 @@ def entry(p: dict | None, s: dict | None, names: dict) -> dict:
             "tool": s["tool"] if s else tool_of(pane), "title": names.get(key) or native, "native": native,
             "cwd": (s or {}).get("cwd") or pane.get("foreground_cwd") or pane.get("cwd") or "/",
             "state": state, "note": s["note"] if s else "", "updated": s["updated"] if s else 0,
-            "mark": mark(s) if s else f"{phase(state)}:", "label": tokens.get("bg_label"),
-            "cursor": "bg_cur" in tokens}
+            "mark": mark(s) if s else f"{phase(state)}:", "label": tokens.get("bg_label")}
 
 
 def build(snap: dict, sessions: list[dict], running: dict[str, str], names: dict, hidden: dict,
@@ -197,37 +197,7 @@ def question(e: dict) -> str:
     return e["note"] if phase(e["state"]) == "needs" else ""
 
 
-def panel_height(snap: dict) -> int:
-    """Lines the panel has for entries: half the sidebar, less its heading. herdr doesn't tell."""
-    area = next((x["area"] for x in snap["layouts"] if x["tab_id"] == snap.get("focused_tab_id")), {})
-    return max(8, (area.get("y", 0) + area.get("height", 40)) // 2 - 3)
-
-
-def page(entries: list[dict], tree: bool, height: int) -> range:
-    """The entries to show: all, or while the keys are on, the screenful that has the cursor.
-
-    herdr doesn't scroll its panel for us, and the cursor must never be out of sight.
-    """
-    def lines(a: int, b: int) -> int:
-        """What entries a to b take with a on top, where its project's heading is repeated."""
-        return sum(2 + bool(question(entries[n])) + (
-            tree and (n == a or project(entries[n - 1]["cwd"]) != project(entries[n]["cwd"]))) for n in range(a, b))
-
-    at = next((n for n, e in enumerate(entries) if e["cursor"]), None)
-    if at is None or lines(0, len(entries)) <= height:
-        return range(len(entries))
-    start = end = 0
-    while end <= at:
-        start, end = end, end + 1
-        while end < len(entries) and lines(start, end + 1) <= height:
-            end += 1
-    while end == len(entries) and lines(start - 1, end) <= height:
-        start -= 1  # fill the last screenful from above
-    return range(start, end)
-
-
-def rows(entries: list[dict], tree: bool, logos: dict[str, str], visible: range | None = None
-         ) -> dict[str, dict[str, str | None]]:
+def rows(entries: list[dict], tree: bool, logos: dict[str, str]) -> dict[str, dict[str, str | None]]:
     """Sidebar text per pane. None clears a token, and herdr drops a line without one.
 
     herdr indents every line of an entry except the first by two columns. An entry with a project
@@ -235,15 +205,11 @@ def rows(entries: list[dict], tree: bool, logos: dict[str, str], visible: range 
     """
     out = {}
     heads = headings(entries, logos)
-    visible = visible or range(len(entries))
     for n, e in enumerate(entries):
-        if n not in visible:
-            out[e["pane"]] = {"bg_hide": "1"}
-            continue
         here = project(e["cwd"])
-        first = n == visible.start or project(entries[n - 1]["cwd"]) != here
+        first = n == 0 or project(entries[n - 1]["cwd"]) != here
         last = n == len(entries) - 1 or project(entries[n + 1]["cwd"]) != here
-        number = "▶" if e["cursor"] else str(n + 1) if n < 9 else " "
+        number = str(n + 1) if n < 9 else " "
         title = f"{number} {ICON.get(e['state'], '○')} {e['title']}"
         edge = BLANK + " "
         if tree:
@@ -261,7 +227,7 @@ def rows(entries: list[dict], tree: bool, logos: dict[str, str], visible: range 
 # ------------------------------------------------------------------ herdr
 
 def publish(snap: dict, entries: list[dict], leave_out: list[str], tree: bool) -> None:
-    want = rows(entries, tree, icons(), page(entries, tree, panel_height(snap)))
+    want = rows(entries, tree, icons())
     want.update({pane: {"bg_hide": "1"} for pane in leave_out})
     for p in snap["panes"]:
         have = p.get("tokens") or {}
@@ -275,7 +241,7 @@ def publish(snap: dict, entries: list[dict], leave_out: list[str], tree: bool) -
 
 def refresh(sessions: list[dict], running: dict[str, str]
             ) -> tuple[dict, list[dict], list[str], dict[str, str]]:
-    """Bring the panel's text up to date. The watcher and the key bar share this."""
+    """Bring the panel's text up to date."""
     snap, tree = herdr.snapshot(), tree_enabled()
     entries, leave_out, owners = build(snap, sessions, running, store.load("aliases"),
                                        store.load("hidden"), tree)
@@ -343,7 +309,7 @@ def place(s: dict, title: str, snap: dict, open_now: bool = False) -> str:
 
 
 def key_hint() -> str:
-    """The shortcut that turns on the panel's keys, as the user's herdr config has it."""
+    """The shortcut that opens the list of agents, as the user's herdr config has it."""
     path = os.environ.get("HERDR_CONFIG_PATH") or Path(
         os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "herdr/config.toml"
     try:
@@ -362,6 +328,63 @@ def set_view() -> None:
     herdr.rpc("agent.view.set", source=herdr.SOURCE, label=key_hint(),
               sort=[{"field": {"token": "bg_sort"}, "order": "asc"}],
               filter={"op": "not", "filter": {"op": "exists", "field": {"token": "bg_hide"}}})
+
+
+# ------------------------------------------------------------------ archive and delete
+
+def close_panes(panes: list[str]) -> None:
+    """Close the panes that show a session, and a tab with its last pane."""
+    for p in herdr.snapshot()["panes"]:
+        if p["pane_id"] not in panes:
+            continue
+        try:
+            if is_placeholder(p):  # the watcher closes it: one that just vanishes counts as hidden by you
+                herdr.set_tokens(p["pane_id"], {"bg_gone": "1"})
+            else:
+                herdr.rpc("pane.close", pane_id=p["pane_id"])
+        except herdr.HerdrError as e:
+            if "not_found" not in (e.code or ""):  # else it's closed already
+                raise
+
+
+def processes(panes: list[str]) -> set[int]:
+    return {x["pid"] for pane in panes for x in herdr.rpc("pane.process_info", pane_id=pane)
+            ["process_info"].get("foreground_processes", []) if x.get("pid")}
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def remove(action: str, s: dict, panes: list[str], wait_s: float = 15) -> str:
+    """Archive, delete or just close a session, and close its panes. Raises RuntimeError if it can't."""
+    why = sources.refusal(action, s, panes)
+    if why:
+        raise RuntimeError(why)
+    if s.get("background"):  # first the session: if that's refused, its panes stay
+        done = sources.remove(action, s)
+        try:
+            close_panes(panes)
+        except herdr.HerdrError as e:
+            raise RuntimeError(f"{done} But herdr didn't close its pane: {e}") from None
+        return done
+    # It lives in the pane, so it has to stop before its record can be moved.
+    left = processes(panes)
+    close_panes(panes)
+    end = time.time() + wait_s
+    while left := {pid for pid in left if alive(pid)}:
+        if time.time() > end:
+            raise RuntimeError(f"Its pane is closed, but process {min(left)} hasn't stopped.")
+        time.sleep(0.1)
+    if s["tool"] == "codex" and s.get("id"):
+        return sources.remove(action, s)
+    return "Closed." + (f" To reopen: claude --resume {s['id']}" if s["tool"] == "claude" and s.get("id") else "")
 
 
 # ------------------------------------------------------------------ watcher
@@ -442,7 +465,7 @@ class Watcher:
         for pane, sid in places.items():
             p, s = panes[pane], known.get(sid)
             gone = self.lasting(f"gone:{sid}", s is None)
-            removed = "bg_gone" in p["tokens"]  # you archived or deleted it in the key bar
+            removed = "bg_gone" in p["tokens"]  # you archived or deleted it
             if removed or ((pane in leave_out or gone or (s and over(s))) and not p["focused"] and not is_live(p)):
                 self.mine.pop(sid, None)  # so that this doesn't look like you closing it
                 herdr.rpc("pane.close", pane_id=pane)
@@ -498,8 +521,11 @@ class Watcher:
             ours = have == e["label"] or (e["session"] and have == clip(e["native"], 24)) or (
                 have.isdigit() and named)
             if ours and have != want:
-                herdr.rpc("tab.rename", tab_id=e["tab"], label=want)
-                herdr.set_tokens(e["pane"], {"bg_label": want})
+                try:
+                    herdr.rpc("tab.rename", tab_id=e["tab"], label=want)
+                    herdr.set_tokens(e["pane"], {"bg_label": want})
+                except herdr.HerdrError:
+                    pass  # closed since the snapshot
 
     def sweep(self) -> None:
         """After a herdr restart, old placeholders come back as bare shells. Remove them."""

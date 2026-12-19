@@ -12,10 +12,10 @@ delivery = "herdr"  # alerts when a session needs you, or when a reply couldn't 
 focus_agent = ["alt+1..9", "prefix+alt+1..9"]
 
 [[keys.command]]
-key = "prefix+a"
+key = "ctrl+a"
 type = "plugin_action"
 command = "local.argus.open"
-description = "agent panel: shortcuts"
+description = "agents: list, reply, archive"
 
 [[keys.command]]
 key = "prefix+shift+a"

@@ -1,7 +1,7 @@
-"""The key bar for the bottom-left panel, and the full list of sessions.
+"""The list of agents: a popup with a tree of sessions, and room to read and answer the selected one.
 
-herdr can't send keys to its sidebar. So while the panel's keys are on, this small popup reads them,
-moves a ▶ in the panel itself, and shows the selected session's question with room to answer it.
+herdr can't send keys or right clicks from its sidebar to a plugin, so everything you do to a session
+happens here, with the keyboard or the mouse.
 """
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ RED, YELLOW, GREEN, BLUE = ("38;2;243;139;168", "38;2;249;226;175", "38;2;166;22
 BOLD, DIM, REVERSE = "1", "2", "7"
 COLOR = {"blocked": RED, "failed": RED, "working": YELLOW, "done": GREEN}
 WIDE = {"？": "?", "、": "/", "　": " "}  # what a Chinese input method sends for these keys
+BUTTONS = {0: "left", 2: "right", 64: "wheel up", 65: "wheel down"}
 NEW = (("claude", "Claude"), ("codex", "Codex"), ("agy", "Agy"), ("pi", "Pi"))
-CURSOR = f"{herdr.SOURCE}:cursor"  # its own source, so that it alone expires if this process dies
 KEYS = {"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x1bOA": "up",
         "\x1bOB": "down", "\x1bOC": "right", "\x1bOD": "left", "\x1b[H": "home", "\x1b[F": "end",
         "\x1b[1~": "home", "\x1b[4~": "end", "\x1b[3~": "delete", "\r": "enter", "\n": "newline",
@@ -41,11 +41,15 @@ HELP = """\
 ↑ ↓   move                      r   reply without opening it
 1-9   jump to that number       e   alias, only in herdr (empty = original name)
 enter open                      space   hide until something changes
-n 1-4 new Claude, Codex, Agy, Pi in this folder
-x     archive                   d   delete for good (Codex only)
-t     tree or flat              a   all sessions, with hidden and older ones
-i     logos or plain symbols    esc leave
-▲ needs you   ● working   ✓ finished, not seen yet   ○ idle"""
+← →   fold, unfold              x   archive, and close its panes
+a     active or all             d   delete for good, and close its panes (Codex only)
+/     find, in all of them      m   menu
+t     tree or flat              n 1-4   new Claude, Codex, Agy, Pi in this folder
+i     logos or plain symbols    esc, ctrl+a   close
+
+Mouse: click selects or folds, double-click opens, right-click has the menu, the wheel scrolls.
+▲ needs you   ✗ failed   ● working   ✓ finished, not seen yet   ○ idle
+Active: all of these but idle, and the one you're in."""
 
 
 def paint(text: str, *codes: str) -> str:
@@ -60,11 +64,12 @@ class Terminal:
         self.saved = termios.tcgetattr(self.fd)
         self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         tty.setraw(self.fd)
-        os.write(1, b"\x1b[?2004h\x1b[?25l\x1b[2J")  # bracketed paste: pasted text isn't keystrokes
+        # Bracketed paste, so that pasted text isn't keystrokes, and mouse buttons.
+        os.write(1, b"\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[2J")
         return self
 
     def __exit__(self, *_):
-        os.write(1, b"\x1b[?2004l\x1b[?25h\x1b[0m\x1b[2J\x1b[H")
+        os.write(1, b"\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[0m\x1b[2J\x1b[H")
         termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
 
     def fill(self, timeout: float) -> bool:
@@ -76,8 +81,8 @@ class Terminal:
         self.buf += self.decode(data)
         return True
 
-    def key(self, timeout: float) -> str | tuple[str, str] | None:
-        """A key name, a character, ("paste", text), or None."""
+    def key(self, timeout: float) -> str | tuple | None:
+        """A key name, a character, ("paste", text), ("mouse", button, column, row), or None."""
         if not self.buf and not self.fill(timeout):
             return None
         while self.buf[0] == "\x1b":
@@ -89,6 +94,10 @@ class Terminal:
             m = re.match(r"\x1b(\[[0-9;?<=>]*[ -/]*[@-~]|O.|[^\[O])", self.buf)
             if m:
                 self.buf = self.buf[m.end():]
+                click = re.fullmatch(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])", m.group())
+                if click:
+                    button = BUTTONS.get(int(click[1])) if click[4] == "M" else None  # m is the release
+                    return "mouse", button, int(click[2]) - 1, int(click[3]) - 1
                 return KEYS.get(m.group(), "other")
             if not self.fill(0.03):  # nothing follows, so it was the Esc key
                 alone, self.buf = self.buf == "\x1b", ""
@@ -96,10 +105,13 @@ class Terminal:
         c, self.buf = self.buf[0], self.buf[1:]
         return KEYS.get(c) or (f"ctrl+{chr(ord(c) + 96)}" if c < " " else c)
 
-    def draw(self, lines: list[str], cursor: tuple[int, int] | None) -> None:
+    def draw(self, lines: list[str], cursor: tuple[int, int] | None, over: list[tuple[int, int, str]] = ()
+             ) -> None:
+        """Lines from the top, then what lies over them, as (row, column, text)."""
         out = "".join(f"\x1b[{n + 1};1H{line}\x1b[K" for n, line in enumerate(lines))
+        out += "".join(f"\x1b[{row + 1};{col + 1}H{text}" for row, col, text in over)
         # The real cursor marks where you type, so an input method opens its window there.
-        out += f"\x1b[J\x1b[{cursor[0] + 1};{cursor[1] + 1}H\x1b[?25h" if cursor else "\x1b[J\x1b[?25l"
+        out += f"\x1b[{cursor[0] + 1};{cursor[1] + 1}H\x1b[?25h" if cursor else "\x1b[?25l"
         if out != self.last:
             os.write(1, f"\x1b[?2026h\x1b[?25l{out}\x1b[?2026l".encode())
             self.last = out
@@ -152,15 +164,20 @@ class Line:
 
 
 class Card:
-    def __init__(self, mode: str, here: str):
-        self.mode, self.here = mode, here  # "bar" or "list"; the pane you were in
+    def __init__(self, here: str):
+        self.here = here  # the pane you were in
+        self.all = False  # else only the active ones
         self.sessions: list[dict] = []
-        self.running: dict[str, str] = {}
+        self.older: list[dict] | None = None  # every session, once you've asked for them
         self.errors: dict[str, str] = {}
         self.snap: dict = {}
-        self.entries: list[dict] = []
+        self.owners: dict[str, str] = {}  # pane -> the session it shows
+        self.entries: list[dict] = []  # what the list holds, folded or not
+        self.rows: list[tuple[str, dict | None]] = []  # what it shows: (key, entry), or (project, None)
+        self.total = 0
+        self.kept: set[str] = set()  # listed as active before: they stay while this is open
         self.picked: str | None = None
-        self.ask: tuple | None = None  # what the footer is waiting for
+        self.ask: tuple | None = None  # what the footer or the menu is waiting for
         self.note: tuple[str, str] = ("", "")  # message and colour
         self.find = ""
         self.messages: dict[str, str] = {}  # session and state -> its last message
@@ -168,10 +185,13 @@ class Card:
         self.removed: set[str] = set()
         self.done = threading.Event()
         self.results: queue.Queue = queue.Queue()
-        self.sending, self.removing = 0, 0  # replies and removals that haven't finished
+        self.sending = 0  # replies that haven't arrived
         self.close, self.loaded = False, False
-        self.at: str | None = None  # the pane that has the panel's ▶, since when
-        self.pointed = self.since = 0.0
+        self.since = 0.0  # when the selection last moved
+        self.top, self.follow = 0, True  # first row in sight; whether to keep the selection in sight
+        self.spots: dict[int, str] = {}  # screen line -> key of the row there
+        self.clicked: tuple[str | None, float] = (None, 0.0)
+        self.box = (0, 0, 0, 0)  # where the menu is: row, column, height, width
 
     # -------------------------------------------------------------- data
 
@@ -180,32 +200,81 @@ class Card:
             data = json.loads(panel.server_file("sessions").read_text())
         except (OSError, ValueError):
             return  # the watcher is still starting
-        if self.mode == "bar" or not self.sessions:
-            self.sessions = data["sessions"]
-        self.running, self.errors, self.loaded = data["running"], data["errors"], True
-        self.snap, entries, *_ = panel.refresh(self.sessions, self.running)
-        if self.mode == "list":
-            names, inside = store.load("aliases"), {e["key"] for e in entries}
-            entries += [panel.entry(None, s, names) for s in self.sessions if s["id"] not in inside]
-            entries.sort(key=self.urgency)
-            entries = panel.arrange(entries, True) if panel.tree_enabled() else entries
-            words = self.find.lower().split()
-            entries = [e for e in entries if all(
-                w in f"{e['title']} {e['native']} {e['tool']} {e['cwd']}".lower() for w in words)]
-        self.entries = [e for e in entries if e["key"] not in self.removed]
+        self.sessions, self.errors, self.loaded = data["sessions"], data["errors"], True
+        if self.older is not None:
+            fresh = {s["id"] for s in self.sessions}
+            self.sessions += [s for s in self.older if s["id"] not in fresh]
+        self.snap, names, hidden = herdr.snapshot(), store.load("aliases"), store.load("hidden")
+        listed, leave_out, self.owners = panel.build(self.snap, self.sessions, data["running"], names, hidden,
+                                                     panel.tree_enabled())
+        for n, e in enumerate(listed, 1):
+            e["number"] = n  # as in the sidebar
+        self.arrange(listed, listed + self.rest(listed, leave_out, data["running"], names))
+
+    def rest(self, listed: list[dict], leave_out: list[str], running: dict[str, str], names: dict) -> list[dict]:
+        """What the sidebar doesn't list: hidden, older, or open outside herdr."""
+        inside, known = {e["key"] for e in listed}, {s["id"]: s for s in self.sessions}
+        out = {}
+        for p in self.snap["panes"]:
+            if p["pane_id"] in leave_out and running.get(p["pane_id"]) != "":
+                e = panel.entry(p, known.get(self.owners.get(p["pane_id"])), names)
+                out.setdefault(e["key"], e)
+        for s in self.sessions:
+            out.setdefault(s["id"], panel.entry(None, s, names))
+        return sorted((e for k, e in out.items() if k not in inside), key=self.urgency)
+
+    def arrange(self, listed: list[dict], everything: list[dict]) -> None:
+        everything = [e for e in everything if e["key"] not in self.removed]
+        self.total = len(everything)
+        self.kept |= {e["key"] for e in listed if e["state"] in panel.RANK or e["pane"] == self.here}
+        entries = everything if self.all else [e for e in listed if e["key"] in self.kept
+                                               and e["key"] not in self.removed]
+        tree = panel.tree_enabled()
+        words = self.find.lower().split()
+        self.entries = [e for e in panel.arrange(entries, tree) if all(
+            w in f"{e['title']} {e['native']} {e['tool']} {e['cwd']}".lower() for w in words)]
+        self.rows, folded = [], self.folded()
+        for e in self.entries:
+            here = panel.project(e["cwd"])
+            if self.grouped() and (here, None) not in self.rows:
+                self.rows.append((here, None))
+            if not self.grouped() or here not in folded:
+                self.rows.append((e["key"], e))
+
+    def grouped(self) -> bool:
+        return panel.tree_enabled() and not self.find
+
+    @staticmethod
+    def folded() -> list[str]:
+        return store.load("options").get("folded") or []
+
+    def fold(self, path: str, shut: bool) -> None:
+        with store.edit("options") as options:
+            options["folded"] = sorted(set(options.get("folded") or []) - {path} | ({path} if shut else set()))
+        self.load()
 
     def load_all(self) -> None:
-        """The full list also has completed and older sessions, which the watcher doesn't read."""
+        """Completed and older sessions too, which the watcher doesn't read."""
         while not self.done.is_set():
-            self.results.put(("sessions", *sources.collect(True)))
+            self.results.put(("sessions", sources.collect(True)[0]))
             self.done.wait(3)
+
+    def show_all(self, on: bool) -> None:
+        if on and self.older is None:
+            self.older = []
+            threading.Thread(target=self.load_all, daemon=True).start()
+        self.all = on
+        self.load()
+        if self.picked not in [key for key, _ in self.rows]:
+            self.pick_first()
+        self.follow = True
 
     @staticmethod
     def urgency(e: dict) -> tuple:
         return panel.RANK.get(e["state"], 4), -e["updated"]
 
     def entry(self) -> dict | None:
-        return next((e for e in self.entries if e["key"] == self.picked), None)
+        return next((e for key, e in self.rows if key == self.picked), None)
 
     def subject(self) -> dict | None:
         """The session on screen: the one you're answering or asked about, else the selected one."""
@@ -214,47 +283,31 @@ class Card:
     def placeholder(self, e: dict) -> bool:
         return any(p["pane_id"] == e["pane"] and panel.is_placeholder(p) for p in self.snap["panes"])
 
+    def waiting(self) -> dict | None:
+        """The session that needs you most."""
+        return min((e for _, e in self.rows if e and panel.RANK.get(e["state"], 4) <= 2
+                    and e["key"] + e["mark"] not in self.handled), key=self.urgency, default=None)
+
     def pick_first(self) -> None:
         """Start on what needs you most, else where you are."""
-        waiting = [e for e in self.entries
-                   if panel.RANK.get(e["state"], 4) <= 2 and e["key"] + e["mark"] not in self.handled]
-        here = [e for e in self.entries if e["pane"] == self.here]
-        first = min(waiting, key=self.urgency) if waiting else next(iter(here or self.entries), None)
-        self.pick(first["key"] if first else None)
+        first = self.waiting() or next((e for _, e in self.rows if e and e["pane"] == self.here), None) \
+            or next((e for _, e in self.rows if e), None)
+        self.pick(first["key"] if first else self.rows[0][0] if self.rows else None)
 
     def pick(self, key: str | None) -> None:
         if key != self.picked:
             self.leave()
             self.picked, self.since = key, time.time()
-        if self.mode == "bar":
-            self.point(self.entry())
-            self.load()
+        self.follow = True
 
     def leave(self) -> None:
         """You've read the selected session's result here, so it no longer counts as unseen."""
         e = self.entry()
-        if self.mode == "bar" and e and e["state"] == "done" and time.time() - self.since > 1 and self.placeholder(e):
-            panel.mark_seen(e["pane"], e["session"])
-
-    def point(self, e: dict | None) -> None:
-        """Put the panel's ▶ on this entry and nowhere else. It expires if this process is killed.
-
-        It must always mark the session that the keys act on, also when the last one has left the list.
-        """
-        pane = e["pane"] if e else None
-        marked = {p["pane_id"] for p in self.snap.get("panes", []) if "bg_cur" in (p.get("tokens") or {})}
-        for old in (marked | {self.at}) - {pane, None}:
-            self.mark(old, None)
-        if pane:
-            self.mark(pane, "1")
-        self.at, self.pointed = pane, time.time()
-
-    @staticmethod
-    def mark(pane: str, value: str | None) -> None:
-        try:
-            herdr.set_tokens(pane, {"bg_cur": value}, CURSOR, ttl_ms=15000)
-        except herdr.HerdrError:
-            pass  # that pane just closed
+        if e and e["state"] == "done" and time.time() - self.since > 1 and self.placeholder(e):
+            try:
+                panel.mark_seen(e["pane"], e["session"])
+            except herdr.HerdrError:
+                pass  # that pane just closed
 
     def message(self, e: dict) -> str:
         """The selected session's last message, read in the background."""
@@ -274,58 +327,65 @@ class Card:
 
     def press(self, k) -> None:
         kind = self.ask[0] if self.ask else None
+        if isinstance(k, tuple) and k[0] == "mouse":
+            return self.mouse(*k[1:])
         if kind == "line":
             return self.press_line(k)
         if isinstance(k, tuple):
             return  # text pasted outside a field must not act as shortcuts
         e, ask, self.note, k = self.entry(), self.ask, ("", ""), WIDE.get(k, k)
+        keys = [key for key, _ in self.rows]
         if kind == "confirm":
             self.ask = None
             if k in ("y", "Y"):  # only y confirms, and only for the session that was asked about
-                self.remove(ask[1], ask[2])
+                self.remove(*ask[1:4])
             else:
                 self.note = ("Cancelled.", DIM)
+        elif kind == "menu":
+            self.press_menu(k)
         elif kind == "new":
             self.ask = None
             if k in ("1", "2", "3", "4"):
                 self.create(NEW[int(k) - 1][0])
         elif kind == "help":
             self.ask = None
-        elif k in ("esc", "q", "ctrl+c"):
+        elif k in ("esc", "q", "ctrl+c", "ctrl+a"):
             self.close = True
-        elif k in ("up", "k", "down", "j") and self.entries:
-            at = self.entries.index(e) if e else 0
-            self.pick(self.entries[(at + (1 if k in ("down", "j") else -1)) % len(self.entries)]["key"])
-        elif k in tuple("123456789") and self.mode == "bar":
-            self.load()  # the panel may have just been renumbered
-            if int(k) <= len(self.entries):
-                self.pick(self.entries[int(k) - 1]["key"])
+        elif k in ("up", "k", "down", "j") and keys:
+            at = keys.index(self.picked) if self.picked in keys else 0
+            self.pick(keys[(at + (1 if k in ("down", "j") else -1)) % len(keys)])
+        elif k in tuple("123456789"):
+            self.pick(next((x["key"] for _, x in self.rows if x and x.get("number") == int(k)), self.picked))
+        elif k in ("a", "A"):
+            self.show_all(not self.all)
         elif k == "n":
             self.ask = ("new",)
         elif k == "?":
             self.ask = ("help",)
-        elif k == "t":
+        elif k in ("t", "i"):
             with store.edit("options") as options:
-                options["flat"] = not options.get("flat")
+                name = "flat" if k == "t" else "logos"
+                options[name] = not options.get(name)
             self.load()
-        elif k == "i":
-            with store.edit("options") as options:
-                options["logos"] = not options.get("logos")
-            self.load()
-        elif k == "a" and self.mode == "bar":
-            subprocess.Popen([sys.executable, str(Path(__file__).with_name("argus.py")), "open", "--all"],
-                             start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, env={**os.environ, "ARGUS_PANE": self.here})
-            self.close = True
-        elif k == "/" and self.mode == "list":
+        elif k == "/":
+            self.show_all(True)
             self.ask = ("line", "find", None, Line(self.find))
+        elif e and k == "left" and self.grouped():
+            path = panel.project(e["cwd"])
+            self.fold(path, True)
+            self.pick(path)
         elif e:
             self.press_entry(k, e)
+        elif self.picked in keys and k in ("left", "right", "enter", " "):  # a project
+            self.fold(self.picked, k == "left" or k != "right" and self.picked not in self.folded())
 
     def press_entry(self, k: str, e: dict) -> None:
         s = e["session"]
         if k == "enter":
             self.open(e)
+        elif k == "m":
+            row = next((y for y, key in self.spots.items() if key == e["key"]), 0)
+            self.ask = ("menu", e, 0, (row + 1, 6))
         elif k == "r":
             if s and s["menu"]:
                 self.note = (f"It's showing a menu or a permission prompt. {sources.OPEN_IT}", RED)
@@ -345,12 +405,64 @@ class Card:
                     self.note = (f"Hid “{clip(e['title'], 30)}” until something changes. It's still under a.", DIM)
             self.move_on(e)
         elif k in ("x", "d"):
-            action = "archive" if k == "x" else "delete"
-            why = sources.refusal(action, s or {"tool": e["tool"]})
+            action, panes = "archive" if k == "x" else "delete", self.panes(e)
+            why = sources.refusal(action, self.record(e), panes)
             if why:
                 self.note = (why, RED)
             else:
-                self.ask = ("confirm", action, e)
+                self.ask = ("confirm", action, e, panes)
+
+    def menu(self, e: dict) -> list[tuple[str, str]]:
+        hidden = store.load("hidden").get(e["key"]) == e["mark"]
+        items = [("enter", "Open"), ("r", "Reply"), ("e", "Rename"), (" ", "Show" if hidden else "Hide"),
+                 ("x", sources.verb("archive", self.record(e)))]
+        return items + ([("d", "Delete")] if e["tool"] == "codex" and e["session"] else [])
+
+    def press_menu(self, k: str) -> None:
+        _, e, at, spot = self.ask
+        items = self.menu(e)
+        self.ask = None
+        if k in ("up", "k", "down", "j"):
+            self.ask = ("menu", e, (at + (1 if k in ("down", "j") else -1)) % len(items), spot)
+        elif k == "enter":
+            self.press_entry(items[at][0], e)
+        elif k in [key for key, _ in items]:
+            self.press_entry(k, e)
+
+    def mouse(self, button: str | None, x: int, y: int) -> None:
+        kind, key = self.ask[0] if self.ask else None, self.spots.get(y)
+        if button is None or kind in ("line", "confirm", "new"):
+            return  # a click must not throw away a reply, nor answer for you
+        if button.startswith("wheel"):
+            if not kind:
+                self.top, self.follow = self.top + (3 if button == "wheel down" else -3), False
+            return
+        ask, self.ask, self.note = self.ask, None, ("", "")
+        if kind == "menu":
+            row, col, height, wide = self.box
+            if row <= y < row + height and col <= x < col + wide:
+                items = self.menu(ask[1])
+                if button == "left" and 0 < y - row <= len(items):
+                    self.press_entry(items[y - row - 1][0], ask[1])
+                else:
+                    self.ask = ask  # its border
+                return
+            if button == "left":
+                return  # a click beside the menu only closes it
+        if key is None or kind == "help":
+            return
+        last, self.clicked = self.clicked, (key, time.time())
+        self.pick(key)
+        self.follow = False  # the row is in sight, and mustn't move from under the mouse
+        e = self.entry()
+        if button == "right":
+            self.clicked = (None, 0.0)
+            if e:
+                self.ask = ("menu", e, -1, (y, x + 1))
+        elif not e:
+            self.fold(key, key not in self.folded())
+        elif last[0] == key and time.time() - last[1] < 0.5:
+            self.open(e)
 
     def press_line(self, k) -> None:
         _, purpose, e, line = self.ask
@@ -379,28 +491,46 @@ class Card:
 
     # -------------------------------------------------------------- actions
 
+    @staticmethod
+    def record(e: dict) -> dict:
+        """The session, or what stands for it if only its pane is known."""
+        return e["session"] or {"tool": e["tool"], "background": False}
+
+    def panes(self, e: dict) -> list[str]:
+        """Every pane that shows this session."""
+        return [p["pane_id"] for p in self.snap.get("panes", [])
+                if p["pane_id"] == e["pane"] or self.owners.get(p["pane_id"]) == e["key"]]
+
+    def places(self, panes: list[str]) -> list[str]:
+        """What closing these panes takes away, in words."""
+        tabs = {t["tab_id"]: t for t in self.snap.get("tabs", [])}
+        found = [tabs.get(p["tab_id"], {}) for p in self.snap.get("panes", []) if p["pane_id"] in panes]
+        if len(found) > 2:
+            return [f"{len(found)} panes that show it"]
+        return [("its tab" if t.get("pane_count") == 1 else "its pane in the tab")
+                + f" “{clip(t.get('label') or '', 24)}”" for t in found]
+
     def move_on(self, e: dict) -> None:
         """After dealing with one session, go to the next that needs you."""
         self.handled.add(e["key"] + e["mark"])
-        at = self.entries.index(e) if e in self.entries else 0
-        left = [x for x in self.entries if x is not e]
+        before = [key for key, _ in self.rows]
         self.load()
-        if self.mode == "list" and self.entry():
+        left = [key for key, _ in self.rows]
+        if self.all and self.entry():
             return  # it's still listed here
-        waiting = [x for x in self.entries if panel.RANK.get(x["state"], 4) <= 2
-                   and x["key"] + x["mark"] not in self.handled]
-        if waiting:
-            self.pick(min(waiting, key=self.urgency)["key"])
-        elif not self.entry():
-            self.pick(left[min(at, len(left) - 1)]["key"] if left else None)
+        following = self.waiting()
+        if following:
+            self.pick(following["key"])
+        elif self.picked not in left or self.picked == e["key"]:
+            at = before.index(e["key"]) if e["key"] in before else 0
+            near = [key for key in before[at + 1:] + before[:at][::-1] if key in left]
+            self.pick(near[0] if near else None)
 
     def open(self, e: dict) -> None:
-        self.point(None)
-        self.picked = None
         if e["pane"]:
+            self.picked = None
             herdr.rpc("agent.focus", target=e["pane"])  # herdr closes this popup on a focus change
         elif not e["session"]["background"]:
-            self.picked = e["key"]
             self.note = ("It's open in a terminal outside herdr, so it can't be opened here.", RED)
             return
         else:
@@ -409,35 +539,32 @@ class Card:
             herdr.rpc("agent.focus", target=panel.place(e["session"], e["title"], self.snap, open_now=True))
         self.close = True
 
-    def send(self, e: dict, text: str) -> None:
-        job = json.dumps({"key": e["key"], "title": e["title"], "session": e["session"] or
-                          {"tool": e["tool"], "background": False}, "pane": e["pane"], "text": text})
-        child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("argus.py")), "reply"],
+    def hand_over(self, do: str, e: dict, **more) -> None:
+        """Have it done by a process of its own, which goes on if this popup closes."""
+        job = {"do": do, "key": e["key"], "title": e["title"], "session": self.record(e), **more}
+        child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("argus.py")), "work"],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  text=True, start_new_session=True)
-        child.stdin.write(job + "\n")
+        child.stdin.write(json.dumps(job) + "\n")
         child.stdin.flush()
-        self.sending += 1
 
         def wait():
             try:
-                error = json.loads(child.stdout.readline())["error"]
+                result = json.loads(child.stdout.readline())
             except ValueError:
-                error = "The sender stopped."
-            self.results.put(("sent", e, error, child))
+                result = {"error": "The process that does this stopped."}
+            self.results.put(("finished", do, e, result.get("note"), result["error"], child))
         threading.Thread(target=wait, daemon=True).start()
+
+    def send(self, e: dict, text: str) -> None:
+        self.sending += 1
+        self.hand_over("reply", e, pane=e["pane"], text=text)
         self.move_on(e)
 
-    def remove(self, action: str, e: dict) -> None:
-        self.note = ("Archiving…" if action == "archive" else "Deleting…", DIM)
-        self.removing += 1
-
-        def work():
-            try:
-                self.results.put(("removed", e, sources.remove(action, e["session"]), None))
-            except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as err:
-                self.results.put(("removed", e, None, f"Couldn't {action} it: {err}"))
-        threading.Thread(target=work, daemon=True).start()
+    def remove(self, action: str, e: dict, panes: list[str]) -> None:
+        self.note = ({"Archive": "Archiving…", "Delete": "Deleting…", "Close": "Closing…"}[
+            sources.verb(action, self.record(e))], DIM)
+        self.hand_over(action, e, panes=panes)
 
     def create(self, tool: str) -> None:
         """A new agent in a new tab of the workspace and folder you came from."""
@@ -445,7 +572,6 @@ class Card:
         if not shutil.which(tool):
             self.note = (f"`{tool}` isn't installed.", RED)
             return
-        self.point(None)
         made = herdr.rpc("tab.create", workspace_id=pane.get("workspace_id"), cwd=folder, label=tool, focus=False)
         new = made["root_pane"]["pane_id"]
         herdr.set_tokens(new, {"bg_label": tool})  # the tab takes the session's name later
@@ -461,64 +587,69 @@ class Card:
         while not self.results.empty():
             what, *rest = self.results.get()
             if what == "sessions":
-                self.sessions, self.errors = rest
+                self.older = rest[0]
                 self.load()
-            elif what == "sent":
-                e, error, child = rest
+                continue
+            do, e, note, error, child = rest
+            try:
+                child.stdin.write("seen\n")  # else it raises an alert about a failure
+                child.stdin.close()
+            except OSError:
+                pass
+            if do == "reply":
                 self.sending -= 1
-                try:
-                    child.stdin.write("seen\n")  # else it raises an alert about a failure
-                    child.stdin.close()
-                except OSError:
-                    pass
                 if error:
                     self.handled.discard(e["key"] + e["mark"])
                     self.note = (f"Not sent to “{clip(e['title'], 24)}”: {error} "
                                  "Your text is kept: r tries again.", RED)
                 else:
                     self.note = (f"Sent to “{clip(e['title'], 40)}”.", GREEN)
+            elif error:
+                self.note = (f"Couldn't {do} “{clip(e['title'], 24)}”: {error}", RED)
             else:
-                e, good, bad = rest
-                self.removing -= 1
-                self.note = (good, GREEN) if good else (bad, RED)
-                if bad:
-                    self.close = False  # stay, so that you can read why
-                if good:
-                    self.removed.add(e["key"])
-                    if self.placeholder(e):
-                        try:  # the watcher closes it: a tab that just vanishes counts as hidden by you
-                            herdr.set_tokens(e["pane"], {"bg_gone": "1"})
-                        except herdr.HerdrError:
-                            pass
-                    self.move_on(e)
+                self.note = (note, GREEN)
+                self.removed.add(e["key"])
+                self.move_on(e)
 
     # -------------------------------------------------------------- screen
 
-    def screen(self, w: int, h: int) -> tuple[list[str], tuple[int, int] | None]:
+    def screen(self, w: int, h: int) -> tuple[list[str], tuple[int, int] | None, list[tuple[int, int, str]]]:
         e, inner = self.subject(), w - 2
         foot, cursor = self.footer(inner)
         foot = foot[-max(1, h - 1):]
         room = h - len(foot)
+        self.spots = {}
         if self.ask and self.ask[0] == "help":
             body = [paint(line, DIM) for line in HELP.split("\n")]
-        elif self.mode == "list":
-            body = self.list_rows(inner, room)
         else:
-            body = self.details(e, inner, room)
+            below = min(16, room * 2 // 5)
+            body = self.list_rows(inner, room - below)
+            body += [""] * (room - below - len(body))
+            if below > 2:
+                body += [paint("─" * inner, DIM)] + self.details(e, inner, below - 1)
         body = body[:room] + [""] * (room - len(body))
         if cursor:
             cursor = cursor[0] + room, cursor[1] + 1
-        return [" " + line for line in body + foot], cursor
+        return [" " + line for line in body + foot], cursor, self.menu_box(w, h)
+
+    def menu_box(self, w: int, h: int) -> list[tuple[int, int, str]]:
+        if not self.ask or self.ask[0] != "menu":
+            return []
+        _, e, at, (row, col) = self.ask
+        items, wide = self.menu(e), 18
+        row, col = max(0, min(row, h - len(items) - 2)), max(0, min(col, w - wide))
+        self.box = row, col, len(items) + 2, wide
+        out = [(row, col, "┌" + "─" * (wide - 2) + "┐")]
+        for n, (key, label) in enumerate(items):
+            text = f" {pad(label, 8)}{ {' ': 'space'}.get(key, key):>6} "
+            out.append((row + n + 1, col, "│" + paint(text, *([REVERSE] if n == at else [RED] if key in "xd" else []))
+                        + "│"))
+        return out + [(row + len(items) + 1, col, "└" + "─" * (wide - 2) + "┘")]
 
     def details(self, e: dict | None, w: int, h: int) -> list[str]:
         if not e:
-            text = "No Claude or Codex sessions here yet. n starts one." if self.loaded else "Loading…"
-            return [paint(text, DIM)]
+            return [paint(clip(short_dir(self.picked, w), w), DIM)] if self.picked else []
         right = f"{panel.icons().get(e['tool'], '•')} {e['tool']}"
-        tree = panel.tree_enabled()
-        if e in self.entries and len(
-                panel.page(self.entries, tree, panel.panel_height(self.snap))) < len(self.entries):
-            right = f"{self.entries.index(e) + 1}/{len(self.entries)} · {right}"  # the panel shows a part
         right += f" · {age(e['updated'])}" if e["updated"] else ""
         color = COLOR.get(e["state"], DIM)
         out = [paint(pad(f"{panel.ICON.get(e['state'], '○')} {e['title']}", w - width(right) - 1), BOLD, color)
@@ -532,44 +663,55 @@ class Card:
         if e["session"] and e["state"] != "working":
             text = self.message(e)
             if text and text != e["note"]:
-                room = h - len(out) - 1
+                room = h - len(out)
                 lines = wrap(re.sub(r"\n\s*\n", "\n", text), w - 2)
                 if len(lines) > room > 0:
                     lines = lines[:room - 1] + ["… enter opens it"]
                 out += [paint("  " + line, DIM) for line in lines[:max(0, room)]]
-        return out
+        return out[:h]
 
     def list_rows(self, w: int, h: int) -> list[str]:
-        hidden, logos = store.load("hidden"), panel.icons()
-        out = [paint(f"All sessions · {len(self.entries)}", BOLD)
-               + (paint(f"   /{self.find}", BLUE) if self.find else "")]
+        """The tree, and in `spots` which row is on which line."""
+        hidden, logos, folded = store.load("hidden"), panel.icons(), self.folded()
+        what = f"All · {len(self.entries)}" if self.all else f"Active · {len(self.entries)}"
+        more = "a shows the active ones" if self.all else "a shows all"
+        out = [paint(what, BOLD) + paint(f"   /{self.find}" if self.find else "", BLUE) + paint(f"   {more}", DIM)]
         out += [paint(clip(f"Can't read {tool} sessions: {err}", w), RED) for tool, err in self.errors.items()]
-        if not self.entries:
-            text = "Nothing matches." if self.find else "No sessions." if self.loaded else "Loading…"
+        if not self.rows:
+            text = "Loading…" if not self.loaded else "Nothing matches." if self.find else \
+                "No sessions. n starts one." if self.all or not self.total else "Nothing is active. a shows all."
             return out + [paint(text, DIM)]
-        tree = panel.tree_enabled() and not self.find
-        heads = panel.headings(self.entries, logos)
-        lines, at = [], 0
-        for n, e in enumerate(self.entries):
-            here = panel.project(e["cwd"])
-            if tree and (n == 0 or panel.project(self.entries[n - 1]["cwd"]) != here):
-                lines.append(paint(clip(heads[here], w), BOLD, BLUE))
-            if e["key"] == self.picked:
-                at = len(lines)
+        heads, lines = panel.headings(self.entries, logos), []
+        for key, e in self.rows:
+            chosen = [REVERSE] if key == self.picked else []
+            if not e:
+                text = heads[key]
+                if key in folded:
+                    states = [x["state"] for x in self.entries if panel.project(x["cwd"]) == key]
+                    text = "▸" + text[1:] + "  " + " ".join(
+                        f"{panel.ICON[s]}{states.count(s)}" for s in panel.RANK if s in states)
+                lines.append(paint(pad(text, w), BOLD, BLUE, *chosen))
+                continue
             flags = "hidden" if hidden.get(e["key"]) == e["mark"] else "elsewhere" \
                 if e["session"] and not e["session"]["background"] and not e["pane"] else ""
             tail = f"{pad(flags, 9)} {logos.get(e['tool'], '•')} {pad(e['tool'], 6)} " + \
-                   ("" if tree else pad(os.path.basename(e["cwd"].rstrip("/")), 18) + " ") + \
+                   ("" if self.grouped() else pad(os.path.basename(e["cwd"].rstrip("/")), 18) + " ") + \
                    f"{age(e['updated']) if e['updated'] else '':>4}"
-            name = ("  " if tree else "") + f"{panel.ICON.get(e['state'], '○')} {e['title']}"
+            number = e.get("number", 10)
+            name = ("  " if self.grouped() else "") + (f"{number} " if number < 10 else "  ") + \
+                f"{panel.ICON.get(e['state'], '○')} {e['title']}"
             if e["note"] and w > 100:
                 name = pad(name, (w - width(tail)) // 2) + "  " + e["note"]
             line = pad(name, w - width(tail) - 1) + " " + tail
-            color = COLOR.get(e["state"])
-            lines.append(paint(line, *([color] if color else [DIM]), *([REVERSE] if e["key"] == self.picked else [])))
-        room = h - len(out) - 1
-        top = max(0, min(at - room // 2, len(lines) - room))
-        return out + lines[top:top + room]
+            lines.append(paint(line, COLOR.get(e["state"], DIM), *chosen))
+        room = max(1, h - len(out))
+        if self.follow and self.picked in (keys := [key for key, _ in self.rows]):
+            at = keys.index(self.picked)
+            self.top = max(at - room + 1, min(self.top, at))
+        self.top = max(0, min(self.top, len(lines) - room))
+        shown = lines[self.top:self.top + room]
+        self.spots = {len(out) + n: self.rows[self.top + n][0] for n in range(len(shown))}
+        return out + shown
 
     def footer(self, w: int) -> tuple[list[str], tuple[int, int] | None]:
         kind = self.ask[0] if self.ask else None
@@ -584,7 +726,8 @@ class Card:
                      for n, text in enumerate(lines)]
             return [*shown, paint(clip(tip, w), DIM)], (row, col + width(label))
         if kind == "confirm":
-            text = sources.question(self.ask[1], self.ask[2]["session"], self.ask[2]["title"])
+            _, action, e, panes = self.ask
+            text = sources.question(action, self.record(e), e["title"], e["state"], self.places(panes))
             return [paint(line, BOLD, RED) for line in wrap(text, w)], None
         if kind == "new":
             logos, folder = panel.icons(), self.origin()[1]
@@ -593,30 +736,23 @@ class Card:
                     paint(clip(f"{kinds}   esc back", w), BLUE)], None
         if kind == "help":
             return [paint("any key goes back", DIM)], None
-        keys = "↑↓ move  enter open  r reply  e alias  space hide  x archive  n new  "
-        keys += "a all  ? help" if self.mode == "bar" else "/ find  ? help  esc close"
+        keys = "↑↓ move  ←→ fold  enter open  r reply  x archive  d delete  m menu  n new  a all  / find  ? help"
         note, color = self.note
         if self.sending and not note:
             note, color = "Sending…", DIM
-        elif self.errors and not note and self.mode == "bar":
-            note, color = " ".join(f"Can't read {t} sessions: {err}" for t, err in self.errors.items()), RED
         return [paint(line, color) for line in wrap(note, w)[:3] if note] + \
                [paint(line, DIM) for line in wrap(keys, w)], None
 
     # -------------------------------------------------------------- loop
 
     def run(self) -> None:
-        if self.mode == "list":
-            threading.Thread(target=self.load_all, daemon=True).start()
         signal.signal(signal.SIGHUP, lambda *_: sys.exit())  # closed with the mouse: still clean up
         with Terminal() as t:
             try:
-                while not self.close or self.removing:  # it's only done once the session is gone
+                while not self.close:
                     self.load()
-                    if not self.entry() and self.entries and not self.ask:
+                    if self.picked not in [key for key, _ in self.rows] and self.rows and not self.ask:
                         self.pick_first()
-                    if self.mode == "bar" and time.time() - self.pointed > 5:
-                        self.point(self.entry())
                     self.take_results()
                     size = os.get_terminal_size()
                     t.draw(*self.screen(size.columns, size.lines))
@@ -632,8 +768,7 @@ class Card:
             finally:
                 self.done.set()
                 self.leave()
-                self.point(None)
 
 
 def main() -> None:
-    Card(os.environ.get("ARGUS_MODE", "bar"), os.environ.get("ARGUS_PANE", "")).run()
+    Card(os.environ.get("ARGUS_PANE", "")).run()

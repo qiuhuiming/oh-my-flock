@@ -14,26 +14,36 @@ bottom-left agent panel and lets you answer them without leaving the pane you're
 
 ▲ needs you · ✗ failed · ● working · ✓ finished, not seen yet · ○ idle
 
-## Keys
+## The list
 
-`ctrl+b a` turns on the panel's keys, starting at the session that needs you most. The list stays in the
-panel; a small bar shows the selected session's question and last message.
+`ctrl+a` opens it: a tree of your sessions by project, over the main area, starting at the one that needs
+you most. Below the tree are the selected session's question and last message.
+
+It shows the active ones: all but the idle, plus the one you're in. `a` shows every session, with idle,
+hidden and older ones.
 
 | Key | What it does |
 |---|---|
-| `↑` `↓`, `1`-`9` | move, jump |
+| `↑` `↓`, `1`-`9` | move, jump to that number in the panel |
+| `←` `→` | fold, unfold a project; it stays that way |
 | `enter` | open it, in its existing tab if it has one |
+| `a` | active or all |
 | `r` | reply without opening it |
 | `e` | alias, kept only in herdr; empty goes back to the original name |
 | `space` | hide it until something changes |
-| `x`, `d` | archive, delete (Codex only); both wait for `y` |
+| `x`, `d` | archive, delete (Codex only); both wait for `y`, then close its panes too |
+| `m` | menu with the above |
 | `n` then `1`-`4` | new Claude, Codex, Agy or Pi in a new tab, in the current folder |
+| `/` | find, in all sessions |
 | `t` | tree or flat; `ctrl+b A` does this from anywhere |
-| `a` | all sessions, with hidden and older ones; `/` finds |
 | `i` | logos or plain symbols |
-| `?`, `esc` | help, leave |
+| `?`, `esc` or `ctrl+a` | help, close |
 
-`option+1` to `option+9` open a session directly, without the bar.
+With the mouse: click selects a session or folds a project, double-click opens, right-click has the menu,
+and the wheel scrolls. herdr doesn't let plugins add a menu to the panel itself, so right-click works in
+the list only.
+
+`option+1` to `option+9` open a session directly, without the list.
 
 ## Set up
 
@@ -50,7 +60,7 @@ For the agents' logos instead of ✻ ֎ Λ π:
 
 1. Copy `AgentIcons.ttf` to `~/Library/Fonts`.
 2. Add `font-codepoint-map = U+E4C0-U+E4C3=Agent Icons` to `~/.config/ghostty/config` and reload it.
-3. Press `i` while the panel's keys are on.
+3. Press `i` in the list.
 
 The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their owners.
 
@@ -59,9 +69,16 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 - Finished sessions stay for 24 hours. Closing a session's tab hides it, the same as `space`.
 - Every background session has a tab. Until you go there it's a light placeholder (about 20 MB). Then it
   runs `claude attach` or `codex resume`. Leaving the session brings the placeholder back.
-- To make the list taller, drag the line above "agents" up. If it still doesn't fit, it turns pages while
-  the keys are on, and the bar says which session you're at.
-- Reading a finished session's result in the bar counts as seen.
+- To make the panel taller, drag the line above "agents" up.
+- Reading a finished session's result in the list counts as seen.
+- Archiving and deleting also stop a session that's still working, and close every pane that shows it.
+  Other panes in the same tab stay. Agy, Pi and Claude in a plain terminal have nothing to archive, so
+  there `x` only closes the pane.
+- If Claude refuses to archive a session, for example because its worktree has unsaved work, nothing is
+  closed and you see why.
+- A session that's open in a terminal outside herdr can't be closed from here.
+- `ctrl+a` no longer reaches the shell or the agents, where it goes to the start of the line. If you miss
+  that, use another `key` in the config, such as `prefix+a`.
 - Replies never go into a permission prompt or a menu. Open the session for those.
 - A reply that can't be confirmed is kept, and `r` brings it back.
 - A session open in several panes is listed once.
@@ -70,8 +87,8 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 
 | File | Contents |
 |---|---|
-| `panel.py` | what the panel lists, duplicates, and the watcher that keeps it current |
-| `card.py` | the key bar and the full list |
+| `panel.py` | what the panel lists, duplicates, closing panes, and the watcher that keeps it current |
+| `card.py` | the list that `ctrl+a` opens |
 | `session.py` | a session's tab: placeholder, then the live client |
 | `sources.py` | reading Claude and Codex sessions, replying, archiving, deleting |
 | `herdr.py`, `store.py`, `text.py` | herdr's socket, saved state, fitting text |

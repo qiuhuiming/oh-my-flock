@@ -12,7 +12,7 @@ import panel
 import sources
 import store
 import text
-from panel import arrange, build, headings, mark, pane_sessions, rows, wanted
+from panel import build, headings, mark, pane_sessions, rows, wanted
 
 NOW = 1_800_000_000.0
 
@@ -150,24 +150,6 @@ class Rows(unittest.TestCase):
         self.assertEqual([e["title"] for e in entries], ["C", "B", "A"])
         self.assertEqual(self.text(entries, False)["w1:p3"]["bg_title"], "1 ▲ C")
 
-    def test_cursor_replaces_the_number(self):
-        entries, _ = shown(pane("w1:p1", title="A", bg_cur="1"), sessions=[session("a", "A")])
-        self.assertEqual(self.text(entries)["w1:p1"]["bg_title"], "└ ▶ ○ A")
-
-    def test_panel_pages_so_the_cursor_is_in_sight(self):
-        panes = [pane(f"w1:p{n}", title=f"S{n}") for n in range(1, 10)]
-        found = [session(f"s{n}", f"S{n}", state="blocked" if n == 2 else "idle", note="Why?") for n in range(1, 10)]
-        entries, _ = shown(*panes, sessions=found)
-        self.assertEqual(panel.page(entries, True, 8), range(0, 9))  # the keys are off: herdr scrolls
-        for cursor, expected in ((0, range(0, 3)), (2, range(0, 3)), (3, range(3, 6)), (6, range(6, 9))):
-            now = [e | {"cursor": n == cursor} for n, e in enumerate(entries)]
-            self.assertEqual(panel.page(now, True, 8), expected, cursor)
-        self.assertEqual(panel.page(now, True, 99), range(0, 9))
-        self.assertEqual(panel.page(now, True, 14), range(3, 9))  # the last screenful is full
-        text = rows(now, True, panel.SYMBOL, range(6, 9))
-        self.assertEqual(text["w1:p1"], {"bg_hide": "1"})
-        self.assertEqual((text["w1:p7"]["bg_group"], text["w1:p7"]["bg_title"]), ("▾ app  ✻9", "├ ▶ ○ S7"))
-
     def test_placeholder_name_is_still_claude(self):
         entries, _ = shown(pane("w1:p1", "claude-bg", bg_sid="a"), pane("w1:p2", "codex-bg", "Docs | app"),
                            sessions=[session("a", "A"), session("b", "Docs", tool="codex")])
@@ -232,11 +214,20 @@ class Sources(unittest.TestCase):
                 sources.reply(session("abc-1"), "1")
 
     def test_refusals(self):
-        self.assertIsNone(sources.refusal("archive", session("a")))
-        self.assertIn("no permanent delete", sources.refusal("delete", session("a")))
-        self.assertIsNone(sources.refusal("delete", session("a", tool="codex")))
-        self.assertIn("open in a terminal", sources.refusal("archive", session("a", background=False)))
-        self.assertIn("Close its tab", sources.refusal("archive", {"tool": "pi"}))
+        own, pi = session("a", background=False), {"tool": "pi"}
+        self.assertIsNone(sources.refusal("archive", session("a"), []))
+        self.assertIsNone(sources.refusal("archive", own, ["w1:p1"]))
+        self.assertIsNone(sources.refusal("archive", pi, ["w1:p1"]))
+        self.assertIsNone(sources.refusal("delete", session("a", tool="codex"), []))
+        self.assertIn("outside herdr", sources.refusal("archive", own, []))
+        self.assertIn("no permanent delete", sources.refusal("delete", session("a"), ["w1:p1"]))
+        self.assertIn("Only Codex", sources.refusal("delete", pi, ["w1:p1"]))
+
+    def test_question_names_what_it_closes(self):
+        ask = sources.question("archive", session("a"), "Fix", "working", ["its tab “Fix”"])
+        for part in ("Archive “Fix”? y/n", "still working", "Also closes its tab “Fix”.", "conversation is kept"):
+            self.assertIn(part, ask)
+        self.assertTrue(sources.question("archive", {"tool": "pi"}, "Pi", "idle", []).startswith("Close “Pi”?"))
 
     def test_archive_never_forces(self):
         done = mock.Mock(returncode=1, stderr="uncommitted changes", stdout="")
@@ -287,36 +278,188 @@ class Keys(unittest.TestCase):
     def test_keys(self):
         t = self.terminal("\x1b[A1\r\x7f中\x1b[200~r\r\nd\x1b[201~\x1b[<0;1;1Mq\x1b".encode())
         got = [t.key(0.1) for _ in range(9)]
-        self.assertEqual(got, ["up", "1", "enter", "backspace", "中", ("paste", "r\nd"), "other", "q", "esc"])
+        self.assertEqual(got, ["up", "1", "enter", "backspace", "中", ("paste", "r\nd"), ("mouse", "left", 0, 0), "q", "esc"])
         self.assertIsNone(t.key(0))
 
 
-class Cursor(unittest.TestCase):
-    def test_panel_marks_the_session_that_the_keys_act_on(self):
-        """Also after the selected session has left the list, which is what hiding it does."""
-        marks, hidden = {}, {}
-        found = [session("a", "A"), session("b", "B", state="blocked")]
-        panes = [pane("w1:p1", title="A"), pane("w1:p2", title="B")]
+class Removing(unittest.TestCase):
+    """What happens to a session and its panes, in which order."""
 
-        def set_tokens(pane_id, tokens, source="", **_):
-            if "bg_cur" in tokens:
-                marks[pane_id] = tokens["bg_cur"]
+    def run_it(self, action, s, panes, left=(), refused=None):
+        done, alive = [], list(left)
 
-        def refresh(sessions, running):
-            snap = snapshot(*(p | {"tokens": {"bg_cur": "1"} if marks.get(p["pane_id"]) else {}} for p in panes))
-            return snap, *build(snap, found, {}, {}, hidden, True)
+        def rpc(method, **p):
+            done.append((method, p["pane_id"]))
+            return {"process_info": {"foreground_processes": [{"pid": 7}]}}
 
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(store, "STATE", Path(d)), \
-                mock.patch.object(card.herdr, "set_tokens", set_tokens), \
-                mock.patch.object(card.panel, "refresh", refresh), \
-                mock.patch.object(card.panel, "server_file", lambda kind: Path(d) / "s.json"):
-            (Path(d) / "s.json").write_text(json.dumps({"sessions": [], "running": {}, "errors": {}}))
-            c = card.Card("bar", "")
-            c.load()
-            for key, picked, marked in (("1", "a", "w1:p1"), ("down", "b", "w1:p2"), ("up", "a", "w1:p1"), (" ", "b", "w1:p2")):
-                c.press(key)
-                hidden.update(store.load("hidden"))
-                self.assertEqual((c.picked, [p for p, on in marks.items() if on]), (picked, [marked]), key)
+        def record(action, s):
+            done.append((action, s["id"]))
+            if refused:
+                raise RuntimeError(refused)
+            return "Done."
+
+        with mock.patch.object(panel.herdr, "rpc", rpc), mock.patch.object(panel.sources, "remove", record), \
+                mock.patch.object(panel.herdr, "snapshot", lambda: snapshot(*panes)), \
+                mock.patch.object(panel.herdr, "set_tokens", lambda p, tokens: done.append((*tokens, p))), \
+                mock.patch.object(panel, "alive", lambda pid: bool(alive) and alive.pop(0)):
+            try:
+                panel.remove(action, s, ["w1:p1", "w1:p2"], wait_s=0)
+            except RuntimeError as e:
+                done.append(str(e))
+        return done
+
+    def test_background_goes_first_and_then_every_pane(self):
+        panes = [pane("w1:p1", "claude-bg", bg_sid="a"), pane("w1:p2"), pane("w1:p3")]
+        self.assertEqual(self.run_it("archive", session("a"), panes),
+                         [("archive", "a"), ("bg_gone", "w1:p1"), ("pane.close", "w1:p2")])
+
+    def test_refused_archive_closes_nothing(self):
+        self.assertEqual(self.run_it("archive", session("a"), [pane("w1:p1")], refused="unsaved"),
+                         [("archive", "a"), "unsaved"])
+
+    def test_session_in_a_pane_stops_before_its_record_moves(self):
+        s, panes = session("c", tool="codex", background=False), [pane("w1:p1", "codex")]
+        start = [("pane.process_info", "w1:p1"), ("pane.process_info", "w1:p2"), ("pane.close", "w1:p1")]
+        self.assertEqual(self.run_it("delete", s, panes), [*start, ("delete", "c")])
+        stuck = self.run_it("delete", s, panes, left=[True] * 9)
+        self.assertEqual(stuck[:3], start)
+        self.assertIn("hasn't stopped", stuck[3])
+        self.assertEqual(self.run_it("archive", {"tool": "pi"}, panes), start)
+
+
+class List(unittest.TestCase):
+    """The popup against a pretend herdr."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.snap = snapshot(
+            pane("w1:p1", title="A", cwd="/code/a"), pane("w1:p2", title="B", cwd="/code/b", status="working"),
+            pane("w1:p3", title="C", cwd="/code/b"), pane("w1:p4", "pi", "Pi", cwd="/code/b"))
+        sessions = [session("a", "A", "/code/a", state="blocked"), session("b", "B", "/code/b", state="working"),
+                    session("c", "C", "/code/b"), session("old", "Old", "/code/c")]
+        for where, name, value in ((store, "STATE", Path(d.name)), (card.herdr, "snapshot", lambda: self.snap),
+                                   (card.panel, "server_file", lambda kind: Path(d.name) / "s.json"),
+                                   (card.threading, "Thread", mock.Mock())):
+            patched = mock.patch.object(where, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        (Path(d.name) / "s.json").write_text(json.dumps({"sessions": sessions, "running": {}, "errors": {}}))
+        self.card = card.Card("w1:p4")
+        self.card.remove, self.card.open = mock.Mock(), mock.Mock()
+        self.card.load()
+        self.card.pick_first()
+
+    def keys(self):
+        return [key for key, _ in self.card.rows]
+
+    def press(self, *keys):
+        for k in keys:
+            self.card.press(k)
+            self.card.screen(120, 40)
+
+    def line(self, key):
+        self.card.screen(120, 40)
+        return next(y for y, k in self.card.spots.items() if k == key)
+
+    def test_active_then_all_and_back(self):
+        active = ["/code/a", "a", "/code/b", "b", "termw1:p4"]
+        self.assertEqual((self.keys(), self.card.picked), (active, "a"))
+        self.press("A")
+        self.assertEqual(self.keys(), ["/code/a", "a", "/code/b", "b", "c", "termw1:p4", "/code/c", "old"])
+        self.press("a")
+        self.assertEqual(self.keys(), active)
+
+    def test_a_session_you_look_at_stays_listed(self):
+        self.snap["panes"][1]["agent_status"] = "idle"
+        data = json.loads((store.STATE / "s.json").read_text())
+        data["sessions"][1]["state"] = "idle"
+        (store.STATE / "s.json").write_text(json.dumps(data))
+        self.card.load()
+        self.assertIn("b", self.keys())
+
+    def test_folding_is_remembered(self):
+        self.press("left")
+        self.assertEqual((self.keys(), self.card.picked), (["/code/a", "/code/b", "b", "termw1:p4"], "/code/a"))
+        self.assertEqual(store.load("options")["folded"], ["/code/a"])
+        self.assertIn("▲1", self.card.list_rows(100, 20)[1])
+        self.press("enter")
+        self.assertIn("a", self.keys())
+
+    def test_hidden_session_keeps_its_pane(self):
+        self.press(" ")
+        self.assertNotIn("a", self.keys())
+        self.press("a")
+        self.assertEqual(next(e for k, e in self.card.rows if k == "a")["pane"], "w1:p1")
+
+    def test_only_y_confirms(self):
+        for key, calls in (("n", 0), ("enter", 0), ("x", 0), (("paste", "y"), 0), (("mouse", "left", 3, 3), 0), ("y", 1)):
+            self.card.ask = None
+            self.press("x")
+            self.assertEqual(self.card.ask[0], "confirm")
+            self.press(key)
+            self.assertEqual(self.card.remove.call_count, calls, key)
+
+    def test_confirms_what_was_asked_about(self):
+        self.press("x")
+        self.card.picked = "b"  # the list changed while the question was open
+        self.press("y")
+        action, e, panes = self.card.remove.call_args[0]
+        self.assertEqual((action, e["key"], panes), ("archive", "a", ["w1:p1"]))
+
+    def test_right_click_menu(self):
+        y = self.line("b")
+        self.press(("mouse", "right", 9, y), ("mouse", None, 9, y))
+        self.assertEqual((self.card.picked, self.card.ask[0]), ("b", "menu"))
+        row, col, *_ = self.card.box
+        self.press(("mouse", "left", col + 2, row + 5), ("mouse", None, col + 2, row + 5))
+        self.assertEqual((self.card.ask[0], self.card.ask[1], self.card.ask[2]["key"]), ("confirm", "archive", "b"))
+        self.press("y")
+        self.assertEqual(self.card.remove.call_count, 1)
+
+    def test_click_beside_the_menu_only_closes_it(self):
+        self.press("m", ("mouse", "left", 100, self.line("b")))
+        self.assertEqual((self.card.ask, self.card.picked), (None, "a"))
+
+    def test_clicks(self):
+        y = self.line("b")
+        self.press(("mouse", "left", 9, y))
+        self.assertEqual((self.card.picked, self.card.open.call_count), ("b", 0))
+        self.press(("mouse", "left", 9, y))
+        self.assertEqual(self.card.open.call_count, 1)
+        self.press(("mouse", "left", 9, self.line("/code/b")))
+        self.assertNotIn("b", self.keys())
+
+    def test_list_follows_the_selection_but_lets_you_scroll(self):
+        self.press("a")
+        self.card.pick("old")
+        self.card.list_rows(80, 4)
+        self.assertIn("old", self.card.spots.values())
+        self.card.mouse("wheel up", 0, 0)
+        self.card.mouse("wheel up", 0, 0)
+        self.card.list_rows(80, 4)
+        self.assertIn("/code/a", self.card.spots.values())
+
+    def test_screens_fit(self):
+        for w, h in ((120, 40), (60, 12), (40, 6)):
+            for k in ("x", "m", "n", "?", "r", "/"):
+                self.card.ask = None
+                self.card.press(k)
+                lines, _, over = self.card.screen(w, h)
+                plain = [card.re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
+                self.assertEqual(len(lines), h, (w, h, k))
+                if k != "?":
+                    self.assertLessEqual(max(map(text.width, plain)), w, (w, h, k))
+
+    def test_result_of_a_removal(self):
+        e, child = self.card.entry(), mock.Mock()
+        self.card.results.put(("finished", "archive", e, None, "uncommitted changes", child))
+        self.card.take_results()
+        self.assertIn("uncommitted changes", self.card.note[0])
+        self.assertIn("a", self.keys())
+        self.card.results.put(("finished", "archive", e, "Archived.", None, child))
+        self.card.take_results()
+        self.assertNotIn("a", self.keys())
 
 
 class Upkeep(unittest.TestCase):
@@ -383,45 +526,6 @@ class Upkeep(unittest.TestCase):
             snap["tabs"][0]["label"] = have
             calls = [p for m, p in self.tick(w, snap) if m == "tab.rename"]
             self.assertEqual([c["label"] for c in calls], ["Scratch"] if renamed else [], have)
-
-
-class Confirm(unittest.TestCase):
-    """What x and d do, without a herdr."""
-
-    def card(self):
-        c = card.Card("bar", "")
-        c.entries = [panel.entry(None, session("a", "Fix login"), {})]
-        c.picked, c.remove = "a", mock.Mock()
-        return c
-
-    def test_only_y_confirms(self):
-        for key, calls in (("n", 0), ("enter", 0), ("x", 0), (("paste", "y"), 0), ("y", 1)):
-            c = self.card()
-            c.press("x")
-            self.assertEqual(c.ask[0], "confirm")
-            c.press(key)
-            self.assertEqual(c.remove.call_count, calls, key)
-
-    def test_a_failed_archive_keeps_the_bar_open(self):
-        c = self.card()
-        c.remove = card.Card.remove.__get__(c)
-        with mock.patch.object(sources, "remove", side_effect=RuntimeError("uncommitted changes")):
-            for key in ("x", "y", "esc"):
-                c.press(key)
-            while c.results.empty():
-                time.sleep(0.01)
-        self.assertEqual((c.close, c.removing), (True, 1))  # still waiting for the answer
-        c.take_results()
-        self.assertEqual((c.close, c.removing), (False, 0))
-        self.assertIn("uncommitted changes", c.note[0])
-
-    def test_confirms_what_was_asked_about(self):
-        c = self.card()
-        c.press("x")
-        other = panel.entry(None, session("b", "Other"), {})
-        c.entries, c.picked = [other], "b"  # the list changed while the question was open
-        c.press("y")
-        self.assertEqual(c.remove.call_args[0][1]["key"], "a")
 
 
 if __name__ == "__main__":

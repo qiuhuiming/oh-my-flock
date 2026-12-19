@@ -28,7 +28,7 @@ def write(path: Path, text: str) -> None:
 
 @contextlib.contextmanager
 def edit(name: str):
-    """Load, change and save under a lock: the watcher and the key bar both write."""
+    """Load, change and save under a lock: the watcher and the list both write."""
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / f"{name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
