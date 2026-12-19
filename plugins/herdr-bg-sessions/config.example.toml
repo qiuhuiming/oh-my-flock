@@ -1,0 +1,37 @@
+# What the plugin needs in ~/.config/herdr/config.toml. If you already have one of these tables,
+# add the lines to it: TOML doesn't allow a table twice.
+
+[ui]
+sidebar_width = 36
+
+[keys]
+# Option+number opens that agent in the bottom-left panel.
+focus_agent = ["alt+1..9", "prefix+alt+1..9"]
+
+[[keys.command]]
+key = "prefix+a"
+type = "plugin_action"
+command = "local.bg-sessions.open"
+description = "agent panel: shortcuts"
+
+[[keys.command]]
+key = "prefix+shift+a"
+type = "plugin_action"
+command = "local.bg-sessions.toggle-tree"
+description = "agent panel: tree / flat"
+
+# Text comes from the local.bg-sessions plugin. A line without text isn't drawn.
+[ui.sidebar.agents]
+rows = [
+  [{ token = "$bg_group", fg = "#89b4fa", bold = true }],
+  [{ token = "$bg_title", bold = true, rules = [
+    { contains = "▶ ", fg = "#89dceb", bold = true },
+    { contains = "▲ ", fg = "#f38ba8", bold = true },
+    { contains = "✗ ", fg = "#f38ba8", bold = true },
+    { contains = "● ", fg = "#f9e2af", bold = true },
+    { contains = "✓ ", fg = "#a6e3a1", bold = true },
+    { contains = "○ ", dim = true, bold = false },
+  ] }],
+  [{ token = "$bg_meta", dim = true }],
+  [{ token = "$bg_ask", fg = "#f38ba8" }],
+]

@@ -1,0 +1,28 @@
+# oh-my-flock
+
+Skills and plugins for running a flock of coding agents: Claude Code, Codex, Antigravity (`agy`) and Pi.
+
+| What | What it does |
+|---|---|
+| [`skills/oh-my-cmux`](skills/oh-my-cmux/SKILL.md) | Splits a task into lanes and runs each one as an agent in its own cmux workspace |
+| [`skills/oh-my-herdr`](skills/oh-my-herdr/SKILL.md) | The same in herdr |
+| [`skills/oh-my-jj`](skills/oh-my-jj/SKILL.md) | Jujutsu (jj) workflow for one agent or many: checkpoints, lanes, review fixups |
+| [`plugins/herdr-bg-sessions`](plugins/herdr-bg-sessions/README.md) | Shows Claude and Codex background sessions in herdr's agent panel, with shortcuts to answer, rename, archive and start them |
+
+## Install the skills
+
+From this folder:
+
+```sh
+for dir in ~/.agents/skills ~/.claude/skills ~/.codex/skills; do
+  mkdir -p "$dir" && cp -R skills/oh-my-* "$dir/"
+done
+```
+
+Run it again after a change. `oh-my-cmux` and `oh-my-herdr` run their script from `~/.agents/skills`, so
+that folder is always needed. Both only start when you call them by name, for example
+`/oh-my-herdr <task>` in Claude Code.
+
+## Install the herdr plugin
+
+See [its README](plugins/herdr-bg-sessions/README.md#set-up).
