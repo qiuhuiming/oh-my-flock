@@ -19,9 +19,11 @@ for dir in ~/.agents/skills ~/.claude/skills ~/.codex/skills; do
 done
 ```
 
-Run it again after a change. `oh-my-cmux` and `oh-my-herdr` run their script from `~/.agents/skills`, so
-that folder is always needed. Both only start when you call them by name, for example
-`/oh-my-herdr <task>` in Claude Code.
+Run it again after a change. Links would save you that, but Antigravity ignores skill folders that are
+links.
+
+`oh-my-cmux` and `oh-my-herdr` run their script from `~/.agents/skills`, so that folder is always needed.
+Both only start when you call them by name, for example `/oh-my-herdr <task>` in Claude Code.
 
 ## Install the herdr plugin
 
