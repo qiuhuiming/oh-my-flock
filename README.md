@@ -28,3 +28,8 @@ Both only start when you call them by name, for example `/oh-my-herdr <task>` in
 ## Install the herdr plugin
 
 See [its README](plugins/argus/README.md#set-up).
+
+## License
+
+[MIT](LICENSE). It doesn't cover the Claude, Codex, Antigravity and Pi logos in
+`plugins/argus/AgentIcons.ttf`: they belong to their owners.
