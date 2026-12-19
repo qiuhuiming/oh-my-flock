@@ -6,7 +6,7 @@ import os
 import socket
 from pathlib import Path
 
-PLUGIN = os.environ.get("HERDR_PLUGIN_ID", "local.bg-sessions")
+PLUGIN = os.environ.get("HERDR_PLUGIN_ID", "local.argus")
 SOURCE = f"plugin:{PLUGIN}"
 SOCKET = os.environ.get("HERDR_SOCKET_PATH") or str(
     Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "herdr/herdr.sock")

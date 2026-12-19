@@ -326,9 +326,9 @@ def place(s: dict, title: str, snap: dict, open_now: bool = False) -> str:
     if not space:
         made = herdr.rpc("workspace.create", cwd=str(Path.home()), label=SHELF, focus=False)
         space, spare = made["workspace"]["workspace_id"], made["root_pane"]["pane_id"]
-    env = {"BGS_SESSION": json.dumps({k: s[k] for k in ("tool", "id", "short", "name")})}
+    env = {"ARGUS_SESSION": json.dumps({k: s[k] for k in ("tool", "id", "short", "name")})}
     if open_now:
-        env["BGS_OPEN"] = "1"
+        env["ARGUS_OPEN"] = "1"
     pane = herdr.rpc("plugin.pane.open", plugin_id=herdr.PLUGIN, entrypoint="session", placement="tab",
                      workspace_id=space, cwd=cwd, focus=False, env=env)["plugin_pane"]["pane"]
     label = clip(title, 24)
@@ -525,7 +525,7 @@ class Watcher:
                     server = herdr.server_id()
                 if time.time() >= next_poll:
                     if code_version() != version:  # the plugin was updated: run the new version
-                        os.execv(sys.executable, [sys.executable, str(Path(__file__).with_name("bgs.py")), "watch"])
+                        os.execv(sys.executable, [sys.executable, str(Path(__file__).with_name("argus.py")), "watch"])
                     plugins = herdr.rpc("plugin.list", plugin_id=herdr.PLUGIN)["plugins"]
                     if not any(p.get("enabled", True) for p in plugins):
                         return self.close()

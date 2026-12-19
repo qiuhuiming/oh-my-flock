@@ -62,8 +62,8 @@ def wait_for_you(fd: int, must_leave_first: bool) -> None:
 
 
 def main() -> None:
-    s = json.loads(os.environ.pop("BGS_SESSION"))
-    open_now = bool(os.environ.pop("BGS_OPEN", ""))
+    s = json.loads(os.environ.pop("ARGUS_SESSION"))
+    open_now = bool(os.environ.pop("ARGUS_OPEN", ""))
     fd = sys.stdin.fileno()
     cooked = termios.tcgetattr(fd)
     signal.signal(signal.SIGINT, lambda *_: None)  # ctrl+c belongs to the session; exec resets this

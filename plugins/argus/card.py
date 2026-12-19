@@ -313,9 +313,9 @@ class Card:
                 options["logos"] = not options.get("logos")
             self.load()
         elif k == "a" and self.mode == "bar":
-            subprocess.Popen([sys.executable, str(Path(__file__).with_name("bgs.py")), "open", "--all"],
+            subprocess.Popen([sys.executable, str(Path(__file__).with_name("argus.py")), "open", "--all"],
                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, env={**os.environ, "BGS_PANE": self.here})
+                             stderr=subprocess.DEVNULL, env={**os.environ, "ARGUS_PANE": self.here})
             self.close = True
         elif k == "/" and self.mode == "list":
             self.ask = ("line", "find", None, Line(self.find))
@@ -412,7 +412,7 @@ class Card:
     def send(self, e: dict, text: str) -> None:
         job = json.dumps({"key": e["key"], "title": e["title"], "session": e["session"] or
                           {"tool": e["tool"], "background": False}, "pane": e["pane"], "text": text})
-        child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("bgs.py")), "reply"],
+        child = subprocess.Popen([sys.executable, str(Path(__file__).with_name("argus.py")), "reply"],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  text=True, start_new_session=True)
         child.stdin.write(job + "\n")
@@ -636,4 +636,4 @@ class Card:
 
 
 def main() -> None:
-    Card(os.environ.get("BGS_MODE", "bar"), os.environ.get("BGS_PANE", "")).run()
+    Card(os.environ.get("ARGUS_MODE", "bar"), os.environ.get("ARGUS_PANE", "")).run()

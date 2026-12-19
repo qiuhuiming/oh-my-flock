@@ -14,16 +14,16 @@ focus_agent = ["alt+1..9", "prefix+alt+1..9"]
 [[keys.command]]
 key = "prefix+a"
 type = "plugin_action"
-command = "local.bg-sessions.open"
+command = "local.argus.open"
 description = "agent panel: shortcuts"
 
 [[keys.command]]
 key = "prefix+shift+a"
 type = "plugin_action"
-command = "local.bg-sessions.toggle-tree"
+command = "local.argus.toggle-tree"
 description = "agent panel: tree / flat"
 
-# Text comes from the local.bg-sessions plugin. A line without text isn't drawn.
+# Text comes from the local.argus plugin. A line without text isn't drawn.
 [ui.sidebar.agents]
 rows = [
   [{ token = "$bg_group", fg = "#89b4fa", bold = true }],

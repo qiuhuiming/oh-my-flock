@@ -1,5 +1,5 @@
-id = "local.bg-sessions"
-name = "Agent panel"
+id = "local.argus"
+name = "Argus"
 version = "0.3.0"
 min_herdr_version = "0.9.0"
 description = "Claude Code and Codex background sessions in the bottom-left agent panel, with shortcuts"
@@ -7,33 +7,33 @@ platforms = ["macos", "linux"]
 
 # Keeps the panel up to date. Starts a watcher and returns; a second watcher exits at once.
 [[startup]]
-command = ["python3", "bgs.py", "watch", "--detach"]
+command = ["python3", "argus.py", "watch", "--detach"]
 
 # Starts the watcher after a live `plugin link`, when startup hooks don't run.
 [[events]]
 on = "workspace.focused"
-command = ["python3", "bgs.py", "watch", "--detach"]
+command = ["python3", "argus.py", "watch", "--detach"]
 
 [[actions]]
 id = "open"
 title = "Agent panel: shortcuts"
-command = ["python3", "bgs.py", "open"]
+command = ["python3", "argus.py", "open"]
 
 [[actions]]
 id = "all"
 title = "Agent panel: all sessions"
-command = ["python3", "bgs.py", "open", "--all"]
+command = ["python3", "argus.py", "open", "--all"]
 
 [[actions]]
 id = "toggle-tree"
 title = "Agent panel: tree / flat"
-command = ["python3", "bgs.py", "toggle-tree"]
+command = ["python3", "argus.py", "toggle-tree"]
 
 [[panes]]
 id = "card"
 title = "Agents"
 placement = "popup"
-command = ["python3", "bgs.py", "card"]
+command = ["python3", "argus.py", "card"]
 
 # One per background session. Its working directory is the session's, hence the full path.
 # panel.py looks for this title to remove leftovers after a herdr restart.

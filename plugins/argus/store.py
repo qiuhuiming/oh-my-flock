@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 STATE = Path(os.environ.get("HERDR_PLUGIN_STATE_DIR")
-             or Path.home() / ".local/state/herdr/plugins/local.bg-sessions")
+             or Path.home() / ".local/state/herdr/plugins/local.argus")
 
 
 def load(name: str) -> dict:

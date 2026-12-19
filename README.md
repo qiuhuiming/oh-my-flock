@@ -7,7 +7,7 @@ Skills and plugins for running a flock of coding agents: Claude Code, Codex, Ant
 | [`skills/oh-my-cmux`](skills/oh-my-cmux/SKILL.md) | Splits a task into lanes and runs each one as an agent in its own cmux workspace |
 | [`skills/oh-my-herdr`](skills/oh-my-herdr/SKILL.md) | The same in herdr |
 | [`skills/oh-my-jj`](skills/oh-my-jj/SKILL.md) | Jujutsu (jj) workflow for one agent or many: checkpoints, lanes, review fixups |
-| [`plugins/herdr-bg-sessions`](plugins/herdr-bg-sessions/README.md) | Shows Claude and Codex background sessions in herdr's agent panel, with shortcuts to answer, rename, archive and start them |
+| [`plugins/argus`](plugins/argus/README.md) | herdr plugin that shows Claude and Codex background sessions in the agent panel, with shortcuts to answer, alias, archive and start them |
 
 ## Install the skills
 
@@ -25,4 +25,4 @@ that folder is always needed. Both only start when you call them by name, for ex
 
 ## Install the herdr plugin
 
-See [its README](plugins/herdr-bg-sessions/README.md#set-up).
+See [its README](plugins/argus/README.md#set-up).

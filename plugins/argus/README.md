@@ -1,7 +1,9 @@
-# Agent panel for herdr (`local.bg-sessions`)
+# Argus
 
-Shows your Claude Code and Codex background sessions in herdr's bottom-left agent panel, and lets you
-answer them without leaving the pane you're in.
+In Greek myth, Argus was the herdsman with a hundred eyes, and some of them were always open.
+
+This herdr plugin keeps an eye on your Claude Code and Codex background sessions. It shows them in the
+bottom-left agent panel and lets you answer them without leaving the pane you're in.
 
     ▾ agent-dashboard  ✻1 ֎1
       ├ 1 ▲ Fix login flow
@@ -74,7 +76,7 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 | `sources.py` | reading Claude and Codex sessions, replying, archiving, deleting |
 | `herdr.py`, `store.py`, `text.py` | herdr's socket, saved state, fitting text |
 
-Aliases, hidden sessions and unsent replies are in `~/.local/state/herdr/plugins/local.bg-sessions/`. If
+Aliases, hidden sessions and unsent replies are in `~/.local/state/herdr/plugins/local.argus/`. If
 the panel stops updating, look at `last-error.txt` there.
 
 Tests, which touch no real session: `python3 -m unittest`

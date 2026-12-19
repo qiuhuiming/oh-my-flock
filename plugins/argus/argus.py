@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""herdr plugin: Claude Code and Codex background sessions in the bottom-left agent panel.
+"""Argus, a herdr plugin: Claude Code and Codex background sessions in the bottom-left agent panel.
 
-bgs.py open               turn on the panel's keys (a small key bar pops up)
-bgs.py open --all         the full list, with hidden and older sessions
-bgs.py toggle-tree        switch the panel between tree and flat
-bgs.py watch [--detach]   keep the panel up to date; one per herdr server
-bgs.py list [--all]       print sessions as JSON
-bgs.py card, reply        used by the plugin itself
+argus.py open               turn on the panel's keys (a small key bar pops up)
+argus.py open --all         the full list, with hidden and older sessions
+argus.py toggle-tree        switch the panel between tree and flat
+argus.py watch [--detach]   keep the panel up to date; one per herdr server
+argus.py list [--all]       print sessions as JSON
+argus.py card, reply        used by the plugin itself
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def open_card(full: bool) -> None:
     start_watcher()
     snap = herdr.snapshot()
     context = json.loads(os.environ.get("HERDR_PLUGIN_CONTEXT_JSON") or "{}")
-    here = os.environ.get("BGS_PANE") or context.get("focused_pane_id") or snap.get("focused_pane_id") or ""
+    here = os.environ.get("ARGUS_PANE") or context.get("focused_pane_id") or snap.get("focused_pane_id") or ""
     area = next((x["area"] for x in snap["layouts"] if x["tab_id"] == snap.get("focused_tab_id")),
                 {"width": 100, "height": 30})
     width, height = (130, area["height"] - 4) if full else (100, 13)
@@ -53,7 +53,7 @@ def open_card(full: bool) -> None:
         try:
             herdr.rpc("plugin.pane.open", plugin_id=herdr.PLUGIN, entrypoint="card", placement="popup",
                       width=min(width, area["width"] - 2), height=min(height, area["height"]), focus=True,
-                      env={"BGS_MODE": "list" if full else "bar", "BGS_PANE": here})
+                      env={"ARGUS_MODE": "list" if full else "bar", "ARGUS_PANE": here})
             return
         except herdr.HerdrError as e:
             if e.code != "ui_busy" or not full:
