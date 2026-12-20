@@ -39,6 +39,8 @@ KEYS = {"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "
         "\x1bOB": "down", "\x1bOC": "right", "\x1bOD": "left", "\x1b[H": "home", "\x1b[F": "end",
         "\x1b[1~": "home", "\x1b[4~": "end", "\x1b[3~": "delete", "\r": "enter", "\n": "newline",
         "\x7f": "backspace", "\x08": "backspace", "\t": "tab"}
+HINTS = (("↑↓", "move"), ("←→", "fold"), ("enter", "open"), ("r", "reply"), ("e", "rename"), ("x", "archive"),
+         ("d", "delete"), ("m", "menu"), ("n", "new"), ("a", "all"), ("/", "find"), ("?", "help"))
 HELP = """\
 ↑ ↓   move                      r   reply without opening it
 1-9   jump to that number       e   rename, only in herdr (empty = original name)
@@ -56,6 +58,19 @@ Active: all of these but idle, and the one you're in."""
 
 def paint(text: str, *codes: str) -> str:
     return f"\x1b[{';'.join(codes)}m{text}\x1b[0m" if codes else text
+
+
+def hints(w: int) -> list[str]:
+    """The key line, with the keys in colour. Goes on in a new line between two keys, never inside one."""
+    lines, used = [[]], 0
+    for key, what in HINTS:
+        size = width(f"{key} {what}")
+        if used and used + 2 + size > w:
+            lines.append([])
+            used = 0
+        lines[-1].append(f"{paint(key, BOLD, BLUE)} {paint(what, DIM)}")
+        used += size + (2 if used else 0)
+    return ["  ".join(line) for line in lines]
 
 
 class Terminal:
@@ -771,12 +786,10 @@ class Card:
                     paint(clip(f"{kinds}   esc back", w), BLUE)], None
         if kind == "help":
             return [paint("any key goes back", DIM)], None
-        keys = "↑↓ move  ←→ fold  enter open  r reply  e rename  x archive  d delete  m menu  n new  a all  / find  ? help"
         note, color = self.note
         if self.sending and not note:
             note, color = "Sending…", DIM
-        return [paint(line, color) for line in wrap(note, w)[:3] if note] + \
-               [paint(line, DIM) for line in wrap(keys, w)], None
+        return [paint(line, color) for line in wrap(note, w)[:3] if note] + hints(w), None
 
     # -------------------------------------------------------------- loop
 

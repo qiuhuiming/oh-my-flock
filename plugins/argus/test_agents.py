@@ -550,8 +550,18 @@ class List(unittest.TestCase):
                 if k != "?":
                     self.assertLessEqual(max(map(text.width, plain)), w, (w, h, k))
 
+    @staticmethod
+    def plain(lines):
+        return [card.re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
+
+    def test_key_line_breaks_between_keys(self):
+        for w in (120, 70, 40, 20):
+            lines = self.plain(card.hints(w))
+            self.assertLessEqual(max(map(text.width, lines)), w)
+            self.assertEqual("  ".join(lines), "  ".join(f"{key} {what}" for key, what in card.HINTS))
+
     def test_rename(self):
-        self.assertIn("e rename", "\n".join(self.card.screen(120, 40)[0]))
+        self.assertIn("e rename", self.plain(card.hints(120))[0])
         for keys in (("e",), ("m", "e")):
             self.press(*keys, "ctrl+u", *"New", "enter")
             self.assertEqual(self.card.entry()["title"], "New")
