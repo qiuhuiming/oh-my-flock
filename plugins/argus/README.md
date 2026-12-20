@@ -6,11 +6,9 @@ This herdr plugin keeps an eye on your Claude Code and Codex background sessions
 bottom-left agent panel and lets you answer them without leaving the pane you're in.
 
     ▾ agent-dashboard  ✻1 ֎1
-      ├ 1 ▲ Fix login flow
-      │     ✻ claude agent-dashboard
+      ├ 1 ▲ ✻ Fix login flow
       │     Should I merge both PRs?
-      └ 2 ● Update docs
-            ֎ codex agent-dashboard
+      └ 2 ● ֎ Update docs
 
 ▲ needs you · ✗ failed · ● working · ✓ finished, not seen yet · ○ idle
 

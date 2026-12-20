@@ -127,11 +127,11 @@ class Rows(unittest.TestCase):
             sessions=[session("a", "Fix login"), session("b", "Docs", state="blocked", note="Push it?", tool="codex")])
         r = self.text(entries)
         self.assertEqual(r["w1:p1"]["bg_group"], "▾ app  ✻1 ֎1")
-        self.assertEqual(r["w1:p1"]["bg_title"], "├ 1 ✓ Fix login")
-        self.assertEqual(r["w1:p1"]["bg_meta"], "│     ✻ claude /code/app")
+        self.assertEqual(r["w1:p1"]["bg_title"], "├ 1 ✓ ✻ Fix login")
+        self.assertIsNone(r["w1:p1"]["bg_meta"])  # the heading has the folder
         self.assertIsNone(r["w1:p1"]["bg_ask"])
         self.assertIsNone(r["w1:p2"]["bg_group"])
-        self.assertEqual(r["w1:p2"]["bg_title"], "\u2800\u2800└ 2 ▲ Docs")
+        self.assertEqual(r["w1:p2"]["bg_title"], "\u2800\u2800└ 2 ▲ ֎ Docs")
         self.assertTrue(r["w1:p2"]["bg_ask"].endswith("     Push it?"))
 
     def test_worktree_belongs_to_its_repository(self):
@@ -148,7 +148,9 @@ class Rows(unittest.TestCase):
         entries, _ = shown(pane("w1:p1", title="A"), pane("w1:p2", title="B", status="working"), pane("w1:p3", title="C"),
                            sessions=[session("a", "A"), session("b", "B", state="working"), session("c", "C", state="blocked")], tree=False)
         self.assertEqual([e["title"] for e in entries], ["C", "B", "A"])
-        self.assertEqual(self.text(entries, False)["w1:p3"]["bg_title"], "1 ▲ C")
+        row = self.text(entries, False)["w1:p3"]
+        self.assertEqual(row["bg_title"], "1 ▲ ✻ C")
+        self.assertTrue(row["bg_meta"].endswith(" /code/app"))  # no heading there
 
     def test_placeholder_name_is_still_claude(self):
         entries, _ = shown(pane("w1:p1", "claude-bg", bg_sid="a"), pane("w1:p2", "codex-bg", "Docs | app"),

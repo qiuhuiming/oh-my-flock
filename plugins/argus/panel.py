@@ -210,14 +210,14 @@ def rows(entries: list[dict], tree: bool, logos: dict[str, str]) -> dict[str, di
         first = n == 0 or project(entries[n - 1]["cwd"]) != here
         last = n == len(entries) - 1 or project(entries[n + 1]["cwd"]) != here
         number = str(n + 1) if n < 9 else " "
-        title = f"{number} {ICON.get(e['state'], '○')} {e['title']}"
+        title = f"{number} {ICON.get(e['state'], '○')} {logos.get(e['tool'], '•')} {e['title']}"
         edge = BLANK + " "
         if tree:
             title = ("" if first else BLANK * 2) + ("└ " if last else "├ ") + title
             edge = (BLANK if last else "│") + "     "
         ask = edge + question(e) if question(e) else None
         line = {"bg_group": heads[here] if tree and first else None, "bg_title": title,
-                "bg_meta": f"{edge}{logos.get(e['tool'], '•')} {e['tool']} {short_dir(e['cwd'], 20)}",
+                "bg_meta": None if tree else edge + short_dir(e["cwd"], 30),  # the tree's heading says it
                 "bg_ask": ask}
         out[e["pane"]] = {k: clip(v, 76).strip() if v else None for k, v in line.items()}
         out[e["pane"]] |= {"bg_sort": f"{n:03}", "bg_hide": None}
