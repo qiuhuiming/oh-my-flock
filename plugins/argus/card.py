@@ -41,7 +41,7 @@ KEYS = {"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "
         "\x7f": "backspace", "\x08": "backspace", "\t": "tab"}
 HELP = """\
 ↑ ↓   move                      r   reply without opening it
-1-9   jump to that number       e   alias, only in herdr (empty = original name)
+1-9   jump to that number       e   rename, only in herdr (empty = original name)
 enter open                      space   hide until something changes
 ← →   fold, unfold              x   archive, and close its panes
 a     active or all             d   delete for good, and close its panes (Codex only)
@@ -752,7 +752,7 @@ class Card:
         kind = self.ask[0] if self.ask else None
         if kind == "line":
             _, purpose, e, line = self.ask
-            label = {"reply": "Reply: ", "alias": "Name in herdr: ", "find": "Find: "}[purpose]
+            label = {"reply": "Reply: ", "alias": "Rename in herdr: ", "find": "Find: "}[purpose]
             tip = {"reply": "enter sends it · esc keeps it as a draft",
                    "alias": "enter saves · empty goes back to the original name · esc cancels",
                    "find": "enter keeps the filter · esc clears it"}[purpose]
@@ -771,7 +771,7 @@ class Card:
                     paint(clip(f"{kinds}   esc back", w), BLUE)], None
         if kind == "help":
             return [paint("any key goes back", DIM)], None
-        keys = "↑↓ move  ←→ fold  enter open  r reply  x archive  d delete  m menu  n new  a all  / find  ? help"
+        keys = "↑↓ move  ←→ fold  enter open  r reply  e rename  x archive  d delete  m menu  n new  a all  / find  ? help"
         note, color = self.note
         if self.sending and not note:
             note, color = "Sending…", DIM

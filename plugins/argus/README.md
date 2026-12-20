@@ -33,7 +33,7 @@ hidden and older ones.
 | `enter` | open it, in its existing tab if it has one |
 | `a` | active or all |
 | `r` | reply without opening it |
-| `e` | alias, kept only in herdr; empty goes back to the original name |
+| `e` | rename, kept only in herdr; empty goes back to the original name |
 | `space` | hide it until something changes |
 | `x`, `d` | archive, delete (Codex only); both wait for `y`, then close its panes too |
 | `m` | menu with the above |

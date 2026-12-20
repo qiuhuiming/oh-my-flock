@@ -550,6 +550,14 @@ class List(unittest.TestCase):
                 if k != "?":
                     self.assertLessEqual(max(map(text.width, plain)), w, (w, h, k))
 
+    def test_rename(self):
+        self.assertIn("e rename", "\n".join(self.card.screen(120, 40)[0]))
+        for keys in (("e",), ("m", "e")):
+            self.press(*keys, "ctrl+u", *"New", "enter")
+            self.assertEqual(self.card.entry()["title"], "New")
+            self.press("e", "ctrl+u", "enter")
+            self.assertEqual(self.card.entry()["title"], "A")
+
     def test_usage_and_git_of_the_selected_session(self):
         self.card.pick("b")
         self.card.facts = {("usage", "b", True): ("24m ↑ 5M ↓ 7k", float("inf")),
