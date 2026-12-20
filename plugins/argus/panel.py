@@ -16,6 +16,7 @@ from pathlib import Path
 import herdr
 import store
 import sources
+import usage
 from sources import DAY, collect
 from text import clean, clip, short_dir
 
@@ -216,9 +217,10 @@ def rows(entries: list[dict], tree: bool, logos: dict[str, str]) -> dict[str, di
             title = ("" if first else BLANK * 2) + ("└ " if last else "├ ") + title
             edge = (BLANK if last else "│") + "     "
         ask = edge + question(e) if question(e) else None
+        # The tree's headings have the folder already.
+        meta = " · ".join(x for x in (e.get("usage"), "" if tree else short_dir(e["cwd"], 30)) if x)
         line = {"bg_group": heads[here] if tree and first else None, "bg_title": title,
-                "bg_meta": None if tree else edge + short_dir(e["cwd"], 30),  # the tree's heading says it
-                "bg_ask": ask}
+                "bg_meta": edge + meta if meta else None, "bg_ask": ask}
         out[e["pane"]] = {k: clip(v, 76).strip() if v else None for k, v in line.items()}
         out[e["pane"]] |= {"bg_sort": f"{n:03}", "bg_hide": None}
     return out
@@ -245,6 +247,8 @@ def refresh(sessions: list[dict], running: dict[str, str]
     snap, tree = herdr.snapshot(), tree_enabled()
     entries, leave_out, owners = build(snap, sessions, running, store.load("aliases"),
                                        store.load("hidden"), tree)
+    for e in entries:
+        e["usage"] = usage.line(e["session"], True) if e["state"] == "working" else ""
     publish(snap, entries, leave_out, tree)
     return snap, entries, leave_out, owners
 

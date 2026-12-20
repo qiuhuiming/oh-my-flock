@@ -9,13 +9,19 @@ bottom-left agent panel and lets you answer them without leaving the pane you're
       ├ 1 ▲ ✻ Fix login flow
       │     Should I merge both PRs?
       └ 2 ● ֎ Update docs
+            1h24m ↑ 58.5M ↓ 758.7k
 
 ▲ needs you · ✗ failed · ● working · ✓ finished, not seen yet · ○ idle
+
+While a Claude or Codex session works, the line below it says how long it has been at the current turn,
+and the tokens the whole session has used: ↑ in, with what came from the cache, and ↓ out. Subagents
+aren't counted.
 
 ## The list
 
 `ctrl+a` opens it: a tree of your sessions by project, over the main area, starting at the one that needs
-you most. Below the tree are the selected session's question and last message.
+you most. Below the tree are the selected session's time and tokens, its folder with the git branch,
+changes and worktree, its question and its last message. Select a project to see its folder.
 
 It shows the active ones: all but the idle, plus the one you're in. `a` shows every session, with idle,
 hidden and older ones.
@@ -89,6 +95,7 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 | `card.py` | the list that `ctrl+a` opens |
 | `session.py` | a session's tab: placeholder, then the live client |
 | `sources.py` | reading Claude and Codex sessions, replying, archiving, deleting |
+| `usage.py`, `repo.py` | time and tokens from the sessions' logs, and what git says about a folder |
 | `herdr.py`, `store.py`, `text.py` | herdr's socket, saved state, fitting text |
 
 Aliases, hidden sessions and unsent replies are in `~/.local/state/herdr/plugins/local.argus/`. If

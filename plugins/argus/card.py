@@ -23,8 +23,10 @@ from pathlib import Path
 
 import herdr
 import panel
+import repo
 import sources
 import store
+import usage
 from text import age, clean, clip, pad, plain, short_dir, width, wrap
 
 RED, YELLOW, GREEN, BLUE = ("38;2;243;139;168", "38;2;249;226;175", "38;2;166;227;161", "38;2;137;180;250")
@@ -181,6 +183,7 @@ class Card:
         self.note: tuple[str, str] = ("", "")  # message and colour
         self.find = ""
         self.messages: dict[str, str] = {}  # session and state -> its last message
+        self.facts: dict[tuple, tuple[str, float]] = {}  # question -> answer, and when to ask again
         self.handled: set[str] = set()  # answered or archived here; the lists catch up later
         self.removed: set[str] = set()
         self.done = threading.Event()
@@ -322,6 +325,33 @@ class Card:
                     pass
             threading.Thread(target=read, daemon=True).start()
         return self.messages[key]
+
+    def fresh(self, key: tuple, every: float, read) -> str:
+        """What `read` last answered. Asks again in the background once that's `every` seconds old."""
+        value, due = self.facts.get(key, ("", 0.0))
+        if time.time() >= due:
+            self.facts[key] = value, float("inf")  # one at a time
+
+            def run():
+                start, new = time.time(), value
+                try:
+                    new = read()
+                except Exception:  # keep the last answer; it's only there to look at
+                    pass
+                took = time.time() - start
+                self.facts[key] = new, time.time() + max(every, 10 * took)  # easy on a huge repository
+            threading.Thread(target=run, daemon=True).start()
+        return value
+
+    def usage(self, e: dict) -> str:
+        working = e["state"] == "working"
+        return self.fresh(("usage", e["key"], working), 1, lambda: usage.line(e["session"], working))
+
+    def where(self, folder: str, more: str, w: int) -> list[str]:
+        """Where it works: the real path, and what git says."""
+        git = self.fresh(("git", folder), 3, lambda: repo.describe(folder))
+        return [paint("  " + line, DIM) for line in wrap(os.path.realpath(folder) + more, w - 2)
+                + (wrap(git, w - 2) if git else [])]
 
     # -------------------------------------------------------------- keys
 
@@ -648,14 +678,16 @@ class Card:
 
     def details(self, e: dict | None, w: int, h: int) -> list[str]:
         if not e:
-            return [paint(clip(short_dir(self.picked, w), w), DIM)] if self.picked else []
+            return self.where(self.picked, "", w)[:h] if self.picked else []
         right = f"{panel.icons().get(e['tool'], '•')} {e['tool']}"
-        right += f" · {age(e['updated'])}" if e["updated"] else ""
+        use = self.usage(e) if w >= 80 else ""
+        right += f" · {use}" if use else ""
+        right += f" · {age(e['updated'])}" if e["updated"] and e["state"] != "working" else ""
         color = COLOR.get(e["state"], DIM)
         out = [paint(pad(f"{panel.ICON.get(e['state'], '○')} {e['title']}", w - width(right) - 1), BOLD, color)
                + " " + paint(right, DIM)]
         was = f" · was “{e['native']}”" if e["title"] != e["native"] else ""
-        out.append(paint(clip(f"  {short_dir(e['cwd'], 60)}{was}", w), DIM))
+        out += self.where(e["cwd"], was, w)
         left = h - len(out) - 1
         if e["note"]:
             lines = wrap(e["note"], w - 2)[:max(1, min(3, left))]
@@ -694,9 +726,12 @@ class Card:
                 continue
             flags = "hidden" if hidden.get(e["key"]) == e["mark"] else "elsewhere" \
                 if e["session"] and not e["session"]["background"] and not e["pane"] else ""
+            use = self.usage(e) if e["state"] == "working" and w >= 80 else ""
+            old = age(e["updated"]) if e["updated"] and not use else ""  # one time per row is enough
             tail = f"{pad(flags, 9)} {logos.get(e['tool'], '•')} {pad(e['tool'], 6)} " + \
                    ("" if self.grouped() else pad(os.path.basename(e["cwd"].rstrip("/")), 18) + " ") + \
-                   f"{age(e['updated']) if e['updated'] else '':>4}"
+                   f"{old:>4}"
+            tail = f"{use}  {tail}" if use else tail
             number = e.get("number", 10)
             name = ("  " if self.grouped() else "") + (f"{number} " if number < 10 else "  ") + \
                 f"{panel.ICON.get(e['state'], '○')} {e['title']}"

@@ -66,6 +66,19 @@ def age(since: float) -> str:
     return "now" if m < 1 else f"{m}m" if m < 60 else f"{m // 60}h" if m < 1440 else f"{m // 1440}d"
 
 
+def span(seconds: float) -> str:
+    m = max(0, int(seconds)) // 60
+    return "<1m" if m < 1 else f"{m}m" if m < 60 else f"{m // 60}h{m % 60}m"
+
+
+def count(n: int) -> str:
+    """58.5M, 758.7k, 12k, 940"""
+    for size, unit in ((1_000_000, "M"), (1000, "k")):
+        if n >= size * 0.99995:  # what would round to 1000k is 1M
+            return f"{n / size:.1f}".removesuffix(".0") + unit
+    return str(n)
+
+
 def short_dir(cwd: str, cols: int) -> str:
     """The folder with ~ for home, or only its name if that doesn't fit."""
     home = str(Path.home())

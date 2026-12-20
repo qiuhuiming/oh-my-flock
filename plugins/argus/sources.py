@@ -218,7 +218,7 @@ def parse_codex(t: dict, open_elsewhere: bool = False) -> dict | None:
             "menu": "an approval or an answer" if flags else None, "note": "", "updated": updated,
             "ended": "" if st.get("type") == "active" else str(updated),
             "started": t.get("createdAt") or 0, "pid": None, "busy": st.get("type") == "active",
-            "parent": t.get("forkedFromId")}
+            "parent": t.get("forkedFromId"), "log": t.get("path")}
 
 
 def codex_sessions(include_old: bool = False) -> list[dict]:

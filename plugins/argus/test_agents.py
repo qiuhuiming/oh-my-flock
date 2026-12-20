@@ -9,9 +9,11 @@ from unittest import mock
 
 import card
 import panel
+import repo
 import sources
 import store
 import text
+import usage
 from panel import build, headings, mark, pane_sessions, rows, wanted
 
 NOW = 1_800_000_000.0
@@ -152,6 +154,12 @@ class Rows(unittest.TestCase):
         self.assertEqual(row["bg_title"], "1 ▲ ✻ C")
         self.assertTrue(row["bg_meta"].endswith(" /code/app"))  # no heading there
 
+    def test_usage_gets_its_own_line(self):
+        entries, _ = shown(pane("w1:p1", title="A"), sessions=[session("a", "A", state="working")])
+        entries[0]["usage"] = "1h24m ↑ 58.5M ↓ 758.7k"
+        self.assertEqual(self.text(entries)["w1:p1"]["bg_meta"], "\u2800     1h24m ↑ 58.5M ↓ 758.7k")
+        self.assertTrue(self.text(entries, False)["w1:p1"]["bg_meta"].endswith("↓ 758.7k · /code/app"))
+
     def test_placeholder_name_is_still_claude(self):
         entries, _ = shown(pane("w1:p1", "claude-bg", bg_sid="a"), pane("w1:p2", "codex-bg", "Docs | app"),
                            sessions=[session("a", "A"), session("b", "Docs", tool="codex")])
@@ -239,6 +247,90 @@ class Sources(unittest.TestCase):
         self.assertEqual(run.call_args[0][0], ["claude", "rm", "abcdefgh"])
 
 
+class Usage(unittest.TestCase):
+    def log(self, tool, *lines):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        log = usage.Log(tool, Path(d.name) / "log.jsonl")
+        log.path.write_text("")
+        self.add(log, *lines)
+        return log
+
+    def add(self, log, *lines):
+        with open(log.path, "a") as f:
+            f.writelines(json.dumps(x) + "\n" for x in lines)
+        log.read()
+
+    @staticmethod
+    def said(id, fresh, cached, out, **more):
+        return {"type": "assistant", "message": {"id": id, "usage": {
+            "input_tokens": fresh, "cache_read_input_tokens": cached, "output_tokens": out}}} | more
+
+    @staticmethod
+    def asked(turn, minute, **more):
+        return {"type": "user", "uuid": "u", "turnPromptId": turn, "timestamp": f"2026-12-20T05:{minute}:00Z"} | more
+
+    def test_claude_counts_a_message_once_and_goes_on_where_it_was(self):
+        log = self.log("claude", self.asked("t1", 10), self.said("m1", 1, 10, 2), self.said("m1", 1, 10, 5),
+                       self.said("m9", 100, 100, 100, isSidechain=True))
+        self.assertEqual(log.spent, {"m1": (11, 5)})
+        self.add(log, self.said("m2", 1, 20, 3))
+        self.assertEqual(log.spent, {"m1": (11, 5), "m2": (21, 3)})
+
+    def test_half_a_line_waits_for_the_rest(self):
+        log, whole = self.log("claude"), json.dumps(self.said("m1", 1, 0, 2)) + "\n"
+        for part in (whole[:30], whole[30:]):
+            self.assertEqual(log.spent, {})
+            with open(log.path, "a") as f:
+                f.write(part)
+            log.read()
+        self.assertEqual(log.spent, {"m1": (1, 2)})
+
+    def test_claude_turn(self):
+        log = self.log("claude", self.asked("t1", 10), self.asked("t1", 30))  # the second is from compacting
+        self.assertEqual(log.since, sources.timestamp("2026-12-20T05:10:00Z"))
+        self.add(log, {"type": "system", "subtype": "turn_duration", "durationMs": 1})
+        self.assertIsNone(log.since)
+        self.add(log, self.asked(None, 40, origin={"kind": "task-notification"}))
+        self.assertEqual(log.since, sources.timestamp("2026-12-20T05:40:00Z"))
+
+    def test_codex(self):
+        def event(**p):
+            return {"type": "event_msg", "timestamp": "2026-12-20T05:00:00Z", "payload": p}
+        log = self.log("codex", event(type="task_started", started_at=50), event(type="token_count", info=None),
+                       *(event(type="token_count", info={"total_token_usage": {"input_tokens": n, "output_tokens": 1}})
+                         for n in (5, 9)))
+        self.assertEqual((log.since, log.spent), (50, {"all": (9, 1)}))
+        self.add(log, event(type="task_complete"))
+        self.assertIsNone(log.since)
+
+    def test_unsupported_or_unreadable_has_none(self):
+        self.assertEqual(usage.line(None, True), "")
+        self.assertEqual(usage.line(session("a", tool="codex", log="/nope"), True), "")
+
+
+class Repo(unittest.TestCase):
+    def test_status_in_words(self):
+        self.assertEqual(repo.status("# branch.oid 1234567890\n# branch.head main\n"), ["main", "clean"])
+        self.assertEqual(repo.status(
+            "# branch.oid 1234567890\n# branch.head (detached)\n# branch.ab +2 -1\n1 M. N...\n1 MM N...\n"
+            "2 .R N...\nu UU N...\n? x\n"),
+            ["no branch, at 12345678", "2 ahead", "1 behind", "1 conflicted, 2 staged, 2 changed, 1 untracked"])
+
+    def test_worktree_and_missing_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            app, tree = os.path.join(os.path.realpath(d), "app"), os.path.join(os.path.realpath(d), "tree")
+            os.mkdir(app)
+            self.assertEqual(repo.describe(app), "")
+            repo.git(app, "init", "-q", "-b", "main")
+            repo.git(app, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                     "commit", "-q", "--allow-empty", "-m", "x")
+            repo.git(app, "worktree", "add", "-q", "-b", "fix", tree)
+            self.assertEqual(repo.describe(app), "main · clean")
+            self.assertTrue(repo.describe(tree).startswith("fix · clean · worktree of "))
+        self.assertIn("no longer exists", repo.describe(tree))
+
+
 class Store(unittest.TestCase):
     def test_edit_saves_and_empty_removes(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(store, "STATE", Path(d)):
@@ -256,6 +348,11 @@ class Text(unittest.TestCase):
         self.assertEqual(text.wrap("one two 三四五六", 7), ["one two", "三四五", "六"])
         self.assertEqual(text.wrap("a\n\nb", 9), ["a", "", "b"])
         self.assertEqual(text.clean("a\x1b[31m\tb\ue4c0"), "a [31m b\ue4c0")
+
+    def test_numbers(self):
+        self.assertEqual([text.count(n) for n in (0, 940, 12_000, 758_704, 999_960, 58_500_000)],
+                         ["0", "940", "12k", "758.7k", "1M", "58.5M"])
+        self.assertEqual([text.span(n) for n in (5, 600, 5040, 100_000)], ["<1m", "10m", "1h24m", "27h46m"])
 
     def test_field(self):
         f = card.Line("ab")
@@ -452,6 +549,17 @@ class List(unittest.TestCase):
                 self.assertEqual(len(lines), h, (w, h, k))
                 if k != "?":
                     self.assertLessEqual(max(map(text.width, plain)), w, (w, h, k))
+
+    def test_usage_and_git_of_the_selected_session(self):
+        self.card.pick("b")
+        self.card.facts = {("usage", "b", True): ("24m ↑ 5M ↓ 7k", float("inf")),
+                           ("git", "/code/b"): ("main · clean", float("inf"))}
+        row = self.line("b")
+        lines = self.card.screen(120, 40)[0]
+        self.assertIn("24m ↑ 5M ↓ 7k", lines[row])
+        details = "\n".join(lines[row + 1:])
+        for part in ("24m ↑ 5M ↓ 7k", os.path.realpath("/code/b"), "main · clean"):
+            self.assertIn(part, details)
 
     def test_result_of_a_removal(self):
         e, child = self.card.entry(), mock.Mock()
