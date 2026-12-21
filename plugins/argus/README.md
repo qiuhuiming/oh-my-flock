@@ -104,7 +104,8 @@ unique title in the same folder.
 
 - Claude Code can switch conversations inside `claude agents` without a new hook. A unique
   title in the picker identifies the selected conversation.
-- Codex uses the thread ID. Forks stay separate, child threads and side chats get no extra tabs,
+- Codex uses the thread ID. Before the first message, a new CLI session appears only in its
+  original pane. Forks stay separate, child threads and side chats get no extra tabs,
   and a question keeps its alert on the original row.
 - Pi reports a session file or an ID. Argus reads the ID from the file header when available.
   Pi stays in its own terminal.

@@ -460,9 +460,17 @@ def codex_sessions(include_old: bool = False) -> list[dict]:
         held = set(codex_lock_holders()) - set(loaded)
         for tid in [*loaded, *(held - set(threads))]:
             try:
-                threads[tid] = c.call("thread/read", {"threadId": tid})["thread"]
+                t = c.call("thread/read", {"threadId": tid})["thread"]
             except RuntimeError:
                 threads.pop(tid, None)  # unloaded or removed between the two calls
+                continue
+            # Before the first message the TUI already has a loaded ID and a proposed
+            # rollout path. Only its terminal belongs in the panel until it has content.
+            if (tid not in threads and (t.get("status") or {}).get("type") == "idle"
+                    and not (t.get("name") or t.get("preview") or t.get("forkedFromId"))
+                    and not (t.get("path") and Path(t["path"]).is_file())):
+                continue
+            threads[tid] = t
         out = []
         for tid, t in threads.items():
             s = parse_codex(t, tid in held)

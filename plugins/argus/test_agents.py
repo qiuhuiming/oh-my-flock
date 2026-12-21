@@ -770,6 +770,53 @@ class Upkeep(unittest.TestCase):
             w.found[s["tool"]].append(s | {"updated": time.time()})
         return w
 
+    def test_manual_codex_before_and_after_the_first_message(self):
+        w = self.watcher()
+        p = pane("w1:p1", "codex", "tmp", focused=True, cwd="/tmp")
+        t = {"id": "new", "status": {"type": "idle"}, "cwd": p["cwd"], "name": None, "preview": "",
+             "path": str(store.STATE / "pending.jsonl"), "updatedAt": int(time.time())}
+        with mock.patch.object(sources, "CODEX_SOCK", store.STATE), \
+                mock.patch.object(sources, "codex_lock_holders", return_value={}), \
+                mock.patch.object(sources, "CodexClient") as client:
+            replies = {"thread/loaded/list": {"data": ["new"]}, "thread/list": {"data": []},
+                       "thread/read": {"thread": t}}
+            client.return_value.__enter__.return_value.call.side_effect = lambda method, params: replies[method]
+            for _ in range(3):
+                w.polls += 1
+                w.found["codex"] = sources.codex_sessions()
+                self.assertNotIn("plugin.pane.open", dict(self.tick(w, snapshot(p))))
+            self.assertEqual(sources.codex_sessions(include_old=True), [])
+            self.assertEqual(len(shown(p, sessions=w.sessions)[0]), 1)
+
+            t["preview"] = "Review"
+            p["agent_session"] = {"value": "new"}
+            w.found["codex"] = sources.codex_sessions()
+            entries, _ = shown(p, sessions=w.sessions)
+            self.assertEqual([(e["key"], e["title"]) for e in entries], [("codex:new", "Review")])
+
+    def test_codex_keeps_real_threads_without_text_previews(self):
+        self.watcher()
+        saved = store.STATE / "saved.jsonl"
+        saved.touch()
+        threads = {"listed": {}, "saved": {"path": str(saved)}, "fork": {"forkedFromId": "saved"},
+                   "busy": {"status": {"type": "active"}}, "named": {"name": "Review"}, "empty": {}}
+        for tid, t in threads.items():
+            t["id"] = tid
+            t.setdefault("status", {"type": "idle"})
+
+        def call(method, params):
+            if method == "thread/loaded/list":
+                return {"data": list(threads)}
+            if method == "thread/list":
+                return {"data": [threads["listed"]]}
+            return {"thread": threads[params["threadId"]]}
+
+        with mock.patch.object(sources, "CODEX_SOCK", store.STATE), \
+                mock.patch.object(sources, "codex_lock_holders", return_value={}), \
+                mock.patch.object(sources, "CodexClient") as client:
+            client.return_value.__enter__.return_value.call.side_effect = call
+            self.assertEqual({s["id"] for s in sources.codex_sessions()}, set(threads) - {"empty"})
+
     def test_codex_question_keeps_the_same_tab_and_alert(self):
         s = session("a", "Fix | docs", "/tmp", tool="codex", state="working")
         w = self.watcher(s)
