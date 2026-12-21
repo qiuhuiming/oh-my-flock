@@ -11,6 +11,7 @@ import os
 import sys
 import time
 import traceback
+from collections import Counter
 from pathlib import Path
 
 import herdr
@@ -28,6 +29,7 @@ RANK = {"blocked": 0, "failed": 1, "done": 2, "working": 3}
 SHELF = "background"  # workspace for sessions whose folder has no workspace
 PLACEHOLDER = "Background session"  # pane title in herdr-plugin.toml; survives a herdr restart
 TICK_S, POLL_S = 0.25, 3
+CLOSED = "closed"  # A closed Codex tab stays out until reopened, even if its thread changes.
 
 
 # ------------------------------------------------------------------ what to show
@@ -39,6 +41,10 @@ def phase(state: str) -> str:
 def mark(s: dict) -> str:
     """Changes when there's something new to see. A hidden session stays hidden until then."""
     return f"{phase(s['state'])}:{s['ended']}"
+
+
+def is_hidden(hidden: dict, e: dict) -> bool:
+    return hidden.get(e["key"]) in (CLOSED, e["mark"])
 
 
 def icons() -> dict[str, str]:
@@ -65,7 +71,7 @@ def project(cwd: str) -> str:
 
 def wanted(s: dict, sessions: list[dict], hidden: dict, now: float) -> bool:
     """Whether a background session belongs in the panel."""
-    if not s["background"] or hidden.get(session_key(s)) == mark(s):
+    if not s["background"] or hidden.get(session_key(s)) in (CLOSED, mark(s)):
         return False
     if s["state"] in ("blocked", "working"):
         return True
@@ -127,6 +133,7 @@ def build(snap: dict, sessions: list[dict], running: dict[str, dict], names: dic
             continue
         sid = owners.get(p["pane_id"])
         e = entry(p, known.get(sid), names, sid)
+        # A real pane for a previously closed thread is a resume. Only a temporary hide applies here.
         if (sid and best[sid] is not p) or hidden.get(e["key"]) == e["mark"]:
             leave_out.append(p["pane_id"])
         else:
@@ -375,7 +382,7 @@ class Watcher:
         self.found: dict[str, list[dict]] = {"claude": [], "codex": []}
         self.errors: dict[str, str] = {}
         self.running: dict[str, dict] = {}  # foreground client per pane
-        self.mine: dict[str, tuple[str, str]] = {}  # session -> (pane, workspace) of its placeholder
+        self.tracked: dict[str, tuple[str, str | None, bool]] = {}  # pane -> (session, workspace, keep closed)
         self.polls, self.since = 0, {}  # session -> poll at which it lost its pane, or vanished
         self.told: dict[str, tuple] = {}  # pane -> what it showed and what we last reported
 
@@ -419,9 +426,20 @@ class Watcher:
         known = {session_key(s): s for s in self.sessions}
         places = {pane: owners.get(pane) or f'{tool_of(p)}:{p["tokens"]["bg_sid"]}'
                   for pane, p in panes.items() if is_placeholder(p)}
-        before, self.mine = self.mine, {
-            sid: (pane, panes[pane]["workspace_id"]) for pane, sid in places.items()}
-        hidden = self.update_hidden(before, snap, entries, owners, known)
+        bound = owners | places
+        shown = set(bound.values())
+        before, self.tracked = self.tracked, {}
+        tabs = Counter(t["workspace_id"] for t in snap["tabs"])
+        for pane, sid in bound.items():
+            if not sid:  # back at a shell
+                continue
+            keep = sources.harness_for(tool_of(panes[pane])).keep_closed
+            if not keep and pane not in places:
+                continue
+            space = panes[pane]["workspace_id"]
+            # Closing the last tab also removes its workspace.
+            self.tracked[pane] = (sid, None if keep and tabs[space] == 1 else space, keep)
+        hidden = self.update_hidden(before, snap, entries, shown, known)
 
         def over(s: dict) -> bool:
             return not wanted(s, self.sessions, hidden, time.time())
@@ -431,7 +449,7 @@ class Watcher:
             gone = self.lasting(f"gone:{sid}", s is None)
             removed = "bg_gone" in p["tokens"]  # you archived or deleted it
             if removed or ((pane in leave_out or gone or (s and over(s))) and not p["focused"] and not is_live(p)):
-                self.mine.pop(sid, None)  # so that this doesn't look like you closing it
+                self.tracked.pop(pane, None)  # so that this doesn't look like you closing it
                 herdr.rpc("pane.close", pane_id=pane)
             elif s and not in_step(p, s) and not (is_live(p) and p["agent_status"] == "blocked"):
                 now = (p.get("agent"), p["agent_status"], s["state"])
@@ -441,28 +459,39 @@ class Watcher:
             else:
                 self.told.pop(pane, None)
 
-        names, shown = store.load("aliases"), set(owners.values()) | set(places.values())
+        names = store.load("aliases")
         for s in self.sessions:
             sid = session_key(s)
             key = f"new:{sid}"
             if self.lasting(key, sid not in shown and not over(s)):
                 try:
-                    place(s, names.get(sid) or s["name"], snap)
+                    pane = place(s, names.get(sid) or s["name"], snap)
+                    if sources.harness_for(s["tool"]).keep_closed:
+                        self.tracked[pane] = (sid, None, True)  # it can close before the next snapshot
                 except herdr.HerdrError:
                     self.since[key] = self.polls  # try again after the next poll, and go on
                     log_error()
         self.label_tabs(snap, entries, owners)
 
-    def update_hidden(self, before: dict, snap: dict, entries: list[dict], owners: dict[str, str],
+    def update_hidden(self, before: dict, snap: dict, entries: list[dict], shown: set[str],
                       known: dict[str, dict]) -> dict:
         hidden = store.load("hidden")
         marks = {sid: mark(s) for sid, s in known.items()} | {e["key"]: e["mark"] for e in entries}
-        change = {k: None for k, m in hidden.items() if marks.get(k, m) != m}  # news: show it again
-        # Closing a placeholder's tab means hide. If its whole workspace went too, it just moves.
+        change = {}
+        for key, value in hidden.items():
+            if value == CLOSED:
+                if key in shown:
+                    change[key] = None  # resumed in another pane
+            elif marks.get(key, value) != value:
+                change[key] = None  # a temporary hide expires on new activity
         panes = {p["pane_id"] for p in snap["panes"]}
         spaces = {w["workspace_id"] for w in snap["workspaces"]}
-        for sid, (pane, space) in before.items():
-            if pane not in panes and space in spaces and sid in known and sid not in owners.values():
+        for pane, (sid, space, keep) in before.items():
+            if pane in panes or sid in shown or (space and space not in spaces):
+                continue
+            if keep:
+                change[sid] = CLOSED
+            elif sid in known:
                 change[sid] = marks[sid]
         if change:
             with store.edit("hidden") as hidden:
@@ -532,7 +561,7 @@ class Watcher:
         while misses < 20:  # herdr is gone: nothing left to feed
             try:
                 if herdr.server_id() != server:  # a new herdr: whatever we had there is gone
-                    self.mine, self.since, self.told, self.running = {}, {}, {}, {}
+                    self.tracked, self.since, self.told, self.running = {}, {}, {}, {}
                     self.sweep()
                     set_view()
                     server = herdr.server_id()

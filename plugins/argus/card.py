@@ -444,7 +444,7 @@ class Card:
             self.ask = ("line", "alias", e, Line(e["title"]))
         elif k == " ":
             with store.edit("hidden") as hidden:
-                if hidden.get(e["key"]) == e["mark"]:
+                if panel.is_hidden(hidden, e):
                     del hidden[e["key"]]
                     self.note = (f"Showing “{clip(e['title'], 30)}” again.", DIM)
                 else:
@@ -460,7 +460,7 @@ class Card:
                 self.ask = ("confirm", action, e, panes)
 
     def menu(self, e: dict) -> list[tuple[str, str]]:
-        hidden = store.load("hidden").get(e["key"]) == e["mark"]
+        hidden = panel.is_hidden(store.load("hidden"), e)
         items = [("enter", "Open"), ("r", "Reply"), ("e", "Rename"), (" ", "Show" if hidden else "Hide"),
                  ("x", sources.verb("archive", self.record(e)))]
         return items + ([("d", "Delete")] if e["tool"] == "codex" and e["session"] else [])
@@ -742,7 +742,7 @@ class Card:
                         f"{panel.ICON[s]}{states.count(s)}" for s in panel.RANK if s in states)
                 lines.append(paint(pad(text, w), BOLD, BLUE, *chosen))
                 continue
-            flags = "hidden" if hidden.get(e["key"]) == e["mark"] else "elsewhere" \
+            flags = "hidden" if panel.is_hidden(hidden, e) else "elsewhere" \
                 if e["session"] and not e["session"]["background"] and not e["pane"] else ""
             use = self.usage(e) if e["state"] == "working" and w >= 80 else ""
             old = age(e["updated"]) if e["updated"] and not use else ""  # one time per row is enough

@@ -70,7 +70,11 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 
 ## Good to know
 
-- Finished sessions stay for 24 hours. Closing a session's tab hides it, the same as `space`.
+- Finished sessions stay for 24 hours. Closing the last Herdr pane or tab for a Codex thread keeps
+  it out of the panel even if its status changes. The conversation stays in Codex. To bring it back,
+  press `ctrl+a`, then `a`, select the session and press `enter`, or resume it in a Herdr terminal.
+  Use `space` to hide a session only until its next update. Closing an entire multi-tab workspace
+  still lets Argus move its background sessions elsewhere.
 - Every background session has a tab. Until you go there it's a light placeholder (about 20 MB). Then it
   runs `claude attach` or `codex resume`. Leaving the session brings the placeholder back.
 - Single-pane agent tabs show the same icon as the panel, followed by the session name or alias.

@@ -588,6 +588,28 @@ class List(unittest.TestCase):
         self.press("r")
         self.assertEqual(self.card.ask[3].text, "")
 
+    def test_show_a_closed_codex_tab_from_the_full_list(self):
+        data = json.loads((store.STATE / "s.json").read_text())
+        data["sessions"].append(session("a", "Review", tool="codex"))
+        (store.STATE / "s.json").write_text(json.dumps(data))
+        with store.edit("hidden") as hidden:
+            hidden["codex:a"] = "closed"
+        self.card.load()
+        self.press("a")
+        self.card.pick("codex:a")
+        e = self.card.entry()
+        self.assertIn((" ", "Show"), self.card.menu(e))
+        self.press(" ")
+        self.assertNotIn("codex:a", store.load("hidden"))
+        with store.edit("hidden") as hidden:
+            hidden["codex:a"] = "closed"
+        with mock.patch.object(panel, "place", return_value="w1:p8") as place, \
+                mock.patch.object(card.herdr, "rpc") as rpc:
+            card.Card.open(self.card, e)
+        place.assert_called_once_with(e["session"], "Review", self.snap, open_now=True)
+        rpc.assert_called_once_with("agent.focus", target="w1:p8")
+        self.assertNotIn("codex:a", store.load("hidden"))
+
     def test_a_session_you_look_at_stays_listed(self):
         self.snap["panes"][1]["agent_status"] = "idle"
         data = json.loads((store.STATE / "s.json").read_text())
@@ -828,6 +850,85 @@ class Upkeep(unittest.TestCase):
         self.tick(w, snapshot(own, other) | {"layouts": []})
         self.tick(w, snapshot(other) | {"layouts": []})
         self.assertEqual(store.load("hidden"), {"claude:a": mark(s)})
+
+    def test_closing_a_foreground_codex_pane_survives_unlock_and_restart(self):
+        thread = {"id": "a", "name": "Review", "cwd": "/tmp", "updatedAt": int(time.time()),
+                  "status": {"type": "notLoaded"}}
+        w = self.watcher(sources.parse_codex(thread, open_elsewhere=True))
+        p = pane("w1:p1", "codex", focused=True) | {"agent_session": {"value": "a"}}
+        other = pane("w1:p2", agent=None, cwd="/tmp")
+        self.tick(w, snapshot(p, other))
+        self.tick(w, snapshot(other))
+        thread["updatedAt"] += 1
+        s = sources.parse_codex(thread)
+        for watcher in (w, panel.Watcher()):
+            watcher.found["codex"] = [s]
+            for _ in range(3):
+                watcher.polls += 1
+                self.assertEqual(self.tick(watcher, snapshot(other)), [])
+        self.assertEqual(store.load("hidden"), {"codex:a": "closed"})
+        self.tick(w, snapshot(p, other))  # explicit resume
+        self.assertEqual(store.load("hidden"), {})
+
+    def test_closing_the_last_codex_tab_while_the_thread_list_is_empty(self):
+        w = self.watcher()
+        p = pane("w1:p1", "codex-bg", bg_sid="a", bg_tool="codex")
+        self.tick(w, snapshot(p))
+        other = snapshot(pane("w2:p1", agent=None, cwd="/tmp"))
+        self.tick(w, other)
+        for state in ("working", "done", "idle"):
+            w.polls += 1
+            w.found["codex"] = [session("a", "Review", "/tmp", tool="codex", state=state, updated=time.time())]
+            self.assertEqual(self.tick(w, other), [])
+        self.assertEqual(store.load("hidden"), {"codex:a": "closed"})
+
+    def test_moving_or_switching_codex_and_closing_a_duplicate_does_not_hide_it(self):
+        w = self.watcher()
+        a = pane("w1:p1", "codex") | {"agent_session": {"value": "a"}}
+        b = pane("w2:p2", "codex") | {"agent_session": {"value": "a"}}
+        self.tick(w, snapshot(a, b))
+        self.tick(w, snapshot(b))
+        self.tick(w, snapshot(a))
+        a["agent_session"]["value"] = "b"
+        self.tick(w, snapshot(a))
+        self.assertEqual(store.load("hidden"), {})
+
+    def test_codex_auto_close_does_not_hide_the_real_client(self):
+        w = self.watcher(session("a", "Review", tool="codex"))
+        p = pane("w1:p1", "codex", focused=True) | {"agent_session": {"value": "a"}}
+        copy = pane("w1:p2", "codex-bg", bg_sid="a")
+        calls = self.tick(w, snapshot(p, copy))
+        self.assertIn(("pane.close", {"pane_id": "w1:p2"}), calls)
+        self.tick(w, snapshot(p))
+        self.assertEqual(store.load("hidden"), {})
+        self.tick(w, snapshot(pane("w1:p3", agent=None)))
+        self.assertEqual(store.load("hidden"), {"codex:a": "closed"})
+
+    def test_codex_moves_after_workspace_close_but_stays_closed_after_a_quick_tab_close(self):
+        w = self.watcher(session("a", "Review", "/tmp", tool="codex"))
+        p = pane("w1:p1", "codex-bg", bg_sid="a")
+        self.tick(w, snapshot(p, pane("w1:p2", agent=None)))
+        elsewhere = snapshot(pane("w2:p1", agent=None, cwd="/tmp"))
+        self.tick(w, elsewhere)
+        self.assertEqual(store.load("hidden"), {})
+        w.polls += 1
+        self.assertIn("plugin.pane.open", [m for m, _ in self.tick(w, elsewhere)])
+        # The replacement tab is closed before the next snapshot.
+        self.assertEqual(self.tick(w, elsewhere), [])
+        self.assertEqual(store.load("hidden"), {"codex:a": "closed"})
+
+    def test_codex_space_hide_still_expires_on_activity(self):
+        s = session("a", "Review", "/tmp", tool="codex")
+        w = self.watcher(s)
+        with store.edit("hidden") as hidden:
+            hidden["codex:a"] = mark(s)
+        snap = snapshot(pane("w1:p1", agent=None, cwd="/tmp"))
+        self.tick(w, snap)
+        w.found["codex"][0]["state"] = "blocked"
+        self.tick(w, snap)
+        self.assertEqual(store.load("hidden"), {})
+        w.polls += 1
+        self.assertIn("plugin.pane.open", [m for m, _ in self.tick(w, snap)])
 
     def test_archiving_closes_the_tab_without_hiding_the_session(self):
         # Else the session would stay out of the panel after you restore it.

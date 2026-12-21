@@ -49,6 +49,7 @@ def tool_of(p: dict) -> str:
 class Harness:
     """Resolve a Herdr pane to a native conversation, even between session polls."""
 
+    keep_closed = False
     open_command = None
     open_field = "id"
     picker_command = None
@@ -116,6 +117,8 @@ class Claude(Harness):
 
 
 class Codex(Harness):
+    # A foreground thread reappears as a recent background thread when its lock is released.
+    keep_closed = True
     open_command = "resume"
 
     def title(self, p: dict) -> str:
