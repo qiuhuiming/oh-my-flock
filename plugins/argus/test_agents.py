@@ -35,8 +35,8 @@ def snapshot(*panes):
     return {"panes": list(panes),
             "workspaces": [{"workspace_id": w, "number": int(w[1:]), "label": w}
                            for w in sorted({p["workspace_id"] for p in panes})],
-            "tabs": [{"tab_id": p["tab_id"], "number": int(p["tab_id"].split(":t")[1]), "label": "1",
-                      "pane_count": 1} for p in panes]}
+            "tabs": [{"tab_id": p["tab_id"], "workspace_id": p["workspace_id"],
+                      "number": int(p["tab_id"].split(":t")[1]), "label": "1", "pane_count": 1} for p in panes]}
 
 
 def shown(*panes, sessions=(), hidden=None, names=None, tree=True, running=None):
@@ -745,7 +745,9 @@ class Upkeep(unittest.TestCase):
             status = "blocked" if prefix else "working"
             p = pane("w1:p1", "codex", prefix + "Fix | docs | tmp", cwd="/tmp", status=status)
             w.polls += 1
-            self.assertEqual(self.tick(w, snapshot(p)), [])
+            snap = snapshot(p)
+            snap["tabs"][0]["label"] = s["name"]
+            self.assertEqual(self.tick(w, snap), [])
             entries, _ = shown(p, sessions=[s])
             self.assertEqual([(e["key"], e["state"]) for e in entries], [("codex:a", status)])
 
@@ -754,6 +756,7 @@ class Upkeep(unittest.TestCase):
         p = pane("w1:p1", "codex", "Compacting", status="working")
         snap = snapshot(p)
         s = session("a", "Work", tool="codex", state="working")
+        snap["tabs"][0]["label"] = s["name"]
         info = {"foreground_processes": [{"pid": 2, "name": "codex", "argv": ["codex", "private prompt"]}]}
         with mock.patch.object(panel, "collect", return_value=([s], {})), \
                 mock.patch.object(panel.herdr, "rpc", return_value={"process_info": info}), \
@@ -775,7 +778,9 @@ class Upkeep(unittest.TestCase):
     def test_waiting_live_client_keeps_herdr_alert(self):
         w = self.watcher(session("a", "A", tool="codex", state="working"))
         p = pane("w1:p1", "codex", status="blocked", bg_sid="a", bg_live="1")
-        self.assertEqual(self.tick(w, snapshot(p)), [])
+        snap = snapshot(p)
+        snap["tabs"][0]["label"] = "A"
+        self.assertEqual(self.tick(w, snap), [])
 
     def test_placeholder_keeps_native_id_and_tool(self):
         w = self.watcher(session("native", "Work", "/tmp", tool="codex", state="working"))
@@ -820,10 +825,52 @@ class Upkeep(unittest.TestCase):
         self.tick(w, snapshot(other) | {"layouts": []})
         self.assertEqual(store.load("hidden"), {})
 
+    def test_tab_follows_a_new_thread_before_its_name_arrives(self):
+        old = session("a", "Old", tool="codex", background=False)
+        new = session("b", "New", tool="codex", background=False)
+        w = self.watcher(old)
+        p = pane("w1:p1", "codex", "Old | app", bg_label="Old") | {"agent_session": {"value": "a"}}
+        snap = snapshot(p)
+        tab = snap["tabs"][0]
+        tab["label"] = "Old"
+        self.assertEqual(self.tick(w, snap), [])
+        p["agent_session"]["value"] = "b"
+        tab["label"] = "1"
+        for thread, name in ((old, "codex"), (new, "New")):
+            w.found["codex"] = [thread]
+            with mock.patch.object(panel.herdr, "set_tokens") as tokens:
+                self.assertEqual(self.tick(w, snap), [("tab.rename", {"tab_id": "w1:t1", "label": name})])
+                tokens.assert_any_call(p["pane_id"], {"bg_label": name})
+            tab["label"] = p["tokens"]["bg_label"] = name
+            self.assertEqual(self.tick(w, snap), [])
+
+    def test_default_tab_labels_follow_position_in_each_workspace(self):
+        w = self.watcher(session("a", "One"), session("b", "Two"))
+        snap = snapshot(pane("w1:p7", title="One"), pane("w2:p3", agent=None),
+                        pane("w2:p9", title="Two", bg_label="Old"))
+        snap["tabs"][2]["label"] = "2"  # second tab, even though its permanent number is 9
+        self.assertEqual(self.tick(w, snap), [("tab.rename", {"tab_id": "w1:t7", "label": "One"}),
+                                              ("tab.rename", {"tab_id": "w2:t9", "label": "Two"})])
+
+    def test_leave_custom_and_shared_tabs_alone(self):
+        w = self.watcher(session("a", "Work"))
+        snap = snapshot(pane("w1:p1", title="Work", bg_label="Old"))
+        for label, count in (("2026", 1), ("mine", 1), ("1", 2)):
+            snap["tabs"][0].update(label=label, pane_count=count)
+            self.assertEqual(self.tick(w, snap), [])
+
+    def test_default_tab_waits_for_a_binding_or_alias(self):
+        w = self.watcher()
+        p = pane("w1:p1", "pi", "changing title")
+        self.assertEqual(self.tick(w, snapshot(p)), [])
+        p["agent_session"] = {"value": "a"}
+        self.assertEqual(self.tick(w, snapshot(p)), [("tab.rename", {"tab_id": "w1:t1", "label": "pi"})])
+
     def test_alias_reaches_the_tab_of_any_agent_but_not_a_tab_you_named(self):
         w = self.watcher()
         store.set_alias("pi:terminal:termw1:p1", "Scratch")
-        for have, label, renamed in (("pi", "pi", True), ("1", None, True), ("mine", None, False)):
+        for have, label, renamed in (("pi", "pi", True), ("1", None, True),
+                                     ("42", None, False), ("mine", None, False)):
             p = pane("w1:p1", "pi", "changing title", **({"bg_label": label} if label else {}))
             snap = snapshot(p) | {"layouts": []}
             snap["tabs"][0]["label"] = have

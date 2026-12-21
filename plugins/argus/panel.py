@@ -444,7 +444,7 @@ class Watcher:
                 except herdr.HerdrError:
                     self.since[key] = self.polls  # try again after the next poll, and go on
                     log_error()
-        self.label_tabs(snap, entries)
+        self.label_tabs(snap, entries, owners)
 
     def update_hidden(self, before: dict, snap: dict, entries: list[dict], owners: dict[str, str],
                       known: dict[str, dict]) -> dict:
@@ -466,18 +466,23 @@ class Watcher:
                         hidden.pop(k, None)
         return hidden
 
-    def label_tabs(self, snap: dict, entries: list[dict]) -> None:
+    def label_tabs(self, snap: dict, entries: list[dict], owners: dict[str, str]) -> None:
         """Name a tab after its session, unless you've named the tab yourself."""
-        tabs = {t["tab_id"]: t for t in snap["tabs"]}
-        for e in entries:
-            tab = tabs.get(e["tab"])
-            if not tab or tab["pane_count"] != 1:
+        by_tab = {e["tab"]: e for e in entries}
+        positions = {}
+        for tab in snap["tabs"]:
+            # Herdr numbers unnamed tabs by position, including tabs without an agent.
+            space = tab["workspace_id"]
+            positions[space] = positions.get(space, 0) + 1
+            e = by_tab.get(tab["tab_id"])
+            if not e or tab["pane_count"] != 1:
                 continue
             named = e["title"] != e["native"]
             # Without a session, the title is only what the terminal says, and that changes a lot.
             want, have = clip(e["title"] if e["session"] or named else e["tool"], 24), tab["label"]
-            ours = have == e["label"] or (e["session"] and have == clip(e["native"], 24)) or (
-                have.isdigit() and named)
+            default = have == str(positions[space])
+            ours = (have == e["label"] or (e["session"] and have == clip(e["native"], 24))
+                    or (default and (named or e["pane"] in owners)))
             if ours and have != want:
                 try:
                     herdr.rpc("tab.rename", tab_id=e["tab"], label=want)
