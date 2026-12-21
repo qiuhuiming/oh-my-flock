@@ -19,7 +19,7 @@ import tty
 
 import herdr
 import store
-from sources import open_argv
+from sources import open_argv, session_key
 from text import clip
 
 PANE = os.environ.get("HERDR_PANE_ID", "")
@@ -69,7 +69,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, lambda *_: None)  # ctrl+c belongs to the session; exec resets this
     note, left = "Opens when you come here.", False
     while True:
-        title = clip(store.load("aliases").get(s["id"]) or s["name"], 80)
+        title = clip(store.load("aliases").get(session_key(s)) or s["name"], 80)
         if not open_now:
             tty.setraw(fd)
             write(f"{RESET}\x1b[?25l\x1b[?1004h\r\n  \x1b[1m{title}\x1b[0m\r\n  \x1b[2m{note}\x1b[0m")

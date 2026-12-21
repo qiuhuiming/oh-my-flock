@@ -87,6 +87,19 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 - A reply that can't be confirmed is kept, and `r` brings it back.
 - A session open in several panes is listed once.
 
+## Session matching
+
+Argus uses the agent kind and the conversation ID together. It keeps a binding across a missing
+hook report while the same client process owns the terminal. Without a reliable ID it uses a
+unique title in the same folder.
+
+- Claude Code can switch conversations inside `claude agents` without a new hook. A unique
+  title in the picker identifies the selected conversation.
+- Codex uses the thread ID. Forks stay separate, child threads and side chats get no extra tabs,
+  and a question keeps its alert on the original row.
+- Pi reports a session file or an ID. Argus reads the ID from the file header when available.
+  Pi stays in its own terminal.
+
 ## Files
 
 | File | Contents |
@@ -94,7 +107,7 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 | `panel.py` | what the panel lists, duplicates, closing panes, and the watcher that keeps it current |
 | `card.py` | the list that `ctrl+a` opens |
 | `session.py` | a session's tab: placeholder, then the live client |
-| `sources.py` | reading Claude and Codex sessions, replying, archiving, deleting |
+| `sources.py` | matching panes to sessions for each agent, listing background sessions, replying, archiving, deleting |
 | `usage.py`, `repo.py` | time and tokens from the sessions' logs, and what git says about a folder |
 | `herdr.py`, `store.py`, `text.py` | herdr's socket, saved state, fitting text |
 

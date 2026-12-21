@@ -64,32 +64,105 @@ class Duplicates(unittest.TestCase):
                              sessions=[session("a", "A"), session("b", "B")])
         self.assertEqual(([e["pane"] for e in entries], out), (["w1:p2"], ["w1:p1"]))
 
-    def test_title_outranks_the_recorded_id(self):
-        # `claude agents` was started for one session and now shows another.
+    def test_claude_agents_can_switch_without_a_new_hook(self):
         p = pane("w1:p1", title="B") | {"agent_session": {"value": "a"}}
-        self.assertEqual(pane_sessions([p], [session("a", "A"), session("b", "B")], {}), {"w1:p1": "b"})
+        sessions = [session("a", "A"), session("b", "B")]
+        self.assertEqual(pane_sessions([p], sessions, {}), {"w1:p1": "claude:a"})
+        proc = {"pid": 12, "argv": ["claude", "agents"]}
+        running = {"w1:p1": sources.process_ref(p, [proc], sessions, None)}
+        self.assertEqual(pane_sessions([p], sessions, running), {"w1:p1": "claude:b"})
 
     def test_same_title_is_settled_by_id_then_folder(self):
         a, b = session("a", "X", "/one"), session("b", "X", "/two")
         with_id = pane("w1:p1", title="X", cwd="/one") | {"agent_session": {"value": "b"}}
         by_folder = pane("w1:p2", title="X", cwd="/one")
         unsure = pane("w1:p3", title="X", cwd="/three")
-        self.assertEqual(pane_sessions([with_id, by_folder, unsure], [a, b], {}), {"w1:p1": "b", "w1:p2": "a"})
+        self.assertEqual(pane_sessions([with_id, by_folder, unsure], [a, b], {}),
+                         {"w1:p1": "claude:b", "w1:p2": "claude:a"})
 
     def test_codex_title_needs_the_same_folder(self):
         s = session("a", "Update docs", "/code/app", tool="codex")
         yes = pane("w1:p1", "codex", "Update docs | app")
         no = pane("w1:p2", "codex", "Update docs | other", cwd="/code/other")
-        self.assertEqual(pane_sessions([yes, no], [s], {}), {"w1:p1": "a"})
+        self.assertEqual(pane_sessions([yes, no], [s], {}), {"w1:p1": "codex:a"})
 
-    def test_process_is_the_last_resort(self):
-        self.assertEqual(pane_sessions([pane("w1:p1", title="?")], [session("a", "A")], {"w1:p1": "a"}), {"w1:p1": "a"})
+    def test_codex_alert_uses_the_raw_marker_only(self):
+        p = pane("w1:p1", "codex", "Action Required | Fix | app", status="blocked")
+        self.assertEqual(panel.pane_title(p | {"terminal_title": "[ ! ] Action Required | Fix | app"}), "Fix")
+        self.assertEqual(panel.pane_title(p), "Action Required | Fix")
 
+    def test_process_can_identify_a_pane_without_a_title(self):
+        p, s = pane("w1:p1", title="?"), session("a", "A", pid=3)
+        running = {"w1:p1": sources.process_ref(p, [{"name": "claude", "pid": 3}], [s], None)}
+        self.assertEqual(pane_sessions([p], [s], running), {"w1:p1": "claude:a"})
+
+    def test_codex_thread_beats_title_and_can_change_in_place(self):
+        a = session("root", "Original", tool="codex")
+        b = session("fork", "Other", tool="codex", parent="root")
+        p = pane("w1:p1", "codex", "Other | app")
+        for sid in ("root", "fork", "new"):
+            p["agent_session"] = {"agent": "codex", "kind": "id", "value": sid}
+            entries, _ = shown(p, sessions=[a, b])
+            self.assertEqual(entries[0]["key"], "codex:" + sid)
+            self.assertEqual(entries[0]["session"], {"root": a, "fork": b}.get(sid))
+
+    def test_fallback_never_guesses_between_two_same_folder_titles(self):
+        a, b = [session(sid, "Same", tool="codex") for sid in ("a", "b")]
+        p = pane("w1:p1", "codex", "Same | app") | {"agent_session": {"agent": "claude", "value": "b"}}
+        self.assertEqual(pane_sessions([p], [a, b], {}), {})
+
+    def test_compact_keeps_binding_only_for_the_same_client(self):
+        proc = {"pid": 2, "argv": ["codex"]}
+        p = pane("w1:p1", "codex", "Compacting")
+        ref = sources.process_ref(p | {"agent_session": {"value": "a"}}, [proc], [], None)
+        same = sources.process_ref(p, [proc], [], ref)
+        self.assertEqual(pane_sessions([p], [], {"w1:p1": same}), {"w1:p1": "codex:a"})
+        for other, client in ((p, proc | {"pid": 3}), (p | {"terminal_id": "new"}, proc)):
+            changed = sources.process_ref(other, [client], [], ref)
+            self.assertEqual(pane_sessions([other], [], {"w1:p1": changed}), {})
+        child = p | {"agent_session": {"value": "child", "agent_id": "worker"}}
+        self.assertEqual(pane_sessions([child], [], {"w1:p1": same}), {"w1:p1": "codex:a"})
+
+    def test_resume_matches_only_its_own_tool(self):
+        p = pane("w1:p1", "codex")
+        a = session("same")
+        b = session("same", tool="codex")
+        proc = {"pid": 7, "argv": ["/bin/codex", "resume", "same"]}
+        self.assertNotIn("id", sources.process_ref(p, [proc], [a], None))
+        ref = sources.process_ref(p, [proc], [a, b], None)
+        self.assertEqual(pane_sessions([p], [a, b], {"w1:p1": ref}), {"w1:p1": "codex:same"})
+
+    def test_pi_can_run_under_node(self):
+        p = pane("w1:p1", "pi") | {"agent_session": {"value": "p"}}
+        proc = {"name": "node", "pid": 2, "argv": ["node", "/opt/homebrew/bin/pi"]}
+        ref = sources.process_ref(p, [proc], [], None)
+        self.assertEqual(ref["id"], "p")
+        proc["argv"][1] = "/other/cli.js"
+        self.assertNotIn("id", sources.process_ref(p, [proc], [], ref))
+
+    def test_pi_header_and_id_share_one_row_after_compaction(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "custom.jsonl"
+            a = pane("w1:p1", "pi", "First") | {"agent_session": {"kind": "path", "value": str(path)}}
+            b = pane("w2:p1", "pi", "Second", focused=True) | {"agent_session": {"kind": "id", "value": "abc"}}
+            self.assertEqual(len(shown(a, b)[0]), 2)
+            path.write_text('{"type":"session","id":"abc"}\n{"type":"compaction","id":"other"}\n')
+            entries, out = shown(a, b)
+            self.assertEqual([(e["key"], e["session"], e["pane"]) for e in entries], [("pi:abc", None, "w2:p1")])
+            self.assertEqual(out, ["w1:p1"])
+
+    def test_resting_placeholder_ignores_old_client_and_live_one_keeps_alert(self):
+        s = session("a", "A", tool="codex", state="working")
+        p = pane("w1:p1", "codex-bg", "B | app", bg_sid="a") | {"agent_session": {"value": "b"}}
+        self.assertEqual(pane_sessions([p], [s], {}), {"w1:p1": "codex:a"})
+        p = pane("w1:p1", "codex", status="blocked", bg_sid="a", bg_live="1")
+        self.assertEqual(shown(p, sessions=[s])[0][0]["state"], "blocked")
 
     def test_pane_with_only_a_shell_left_holds_no_session(self):
         # herdr may still call it "claude" and its title may still name the session.
         quit_, place = pane("w1:p1", title="Fix login", status="unknown"), pane("w1:p2", "claude-bg", bg_sid="a")
-        entries, out = shown(quit_, place, sessions=[session("a", "Fix login")], running={"w1:p1": ""})
+        ref = sources.process_ref(quit_, [{"name": "-zsh"}], [], None)
+        entries, out = shown(quit_, place, sessions=[session("a", "Fix login")], running={"w1:p1": ref})
         self.assertEqual(([e["pane"] for e in entries], out), (["w1:p2"], ["w1:p1"]))
 
 
@@ -107,9 +180,9 @@ class Listed(unittest.TestCase):
 
     def test_hidden_until_something_changes(self):
         s = session("a", state="done", ended="t1")
-        self.check(False, s, hidden={"a": mark(s)})
-        self.check(True, s | {"ended": "t2"}, hidden={"a": mark(s)})
-        self.check(True, s | {"state": "blocked"}, hidden={"a": mark(s)})
+        self.check(False, s, hidden={"claude:a": mark(s)})
+        self.check(True, s | {"ended": "t2"}, hidden={"claude:a": mark(s)})
+        self.check(True, s | {"state": "blocked"}, hidden={"claude:a": mark(s)})
 
     def test_original_of_a_moved_session_is_left_out(self):
         old = session("a", state="done", updated=NOW - 500)
@@ -137,12 +210,13 @@ class Rows(unittest.TestCase):
         self.assertTrue(r["w1:p2"]["bg_ask"].endswith("     Push it?"))
 
     def test_worktree_belongs_to_its_repository(self):
-        entries, _ = shown(pane("w1:p1", title="A"), pane("w2:p1", title="C"), pane("w3:p1", title="B"), sessions=[
+        entries, _ = shown(pane("w1:p1", title="A"), pane("w2:p1", title="C", cwd="/code/z"),
+                           pane("w3:p1", title="B", cwd="/code/app/.claude/worktrees/x"), sessions=[
             session("a", "A", "/code/app"), session("b", "B", "/code/app/.claude/worktrees/x"), session("c", "C", "/code/z")])
         self.assertEqual([e["title"] for e in entries], ["A", "B", "C"])
 
     def test_same_folder_name_gets_its_parent(self):
-        entries, _ = shown(pane("w1:p1", title="A"), pane("w2:p1", title="B"),
+        entries, _ = shown(pane("w1:p1", title="A", cwd="/one/app"), pane("w2:p1", title="B", cwd="/two/app"),
                            sessions=[session("a", "A", "/one/app"), session("b", "B", "/two/app")])
         self.assertEqual(list(headings(entries, panel.SYMBOL).values()), ["▾ one/app  ✻1", "▾ two/app  ✻1"])
 
@@ -171,9 +245,9 @@ class Rows(unittest.TestCase):
 
     def test_alias_and_hidden_pane(self):
         pi = pane("w1:p1", "pi", "pi")
-        entries, _ = shown(pi, names={"termw1:p1": "Scratch"})
+        entries, _ = shown(pi, names={"pi:terminal:termw1:p1": "Scratch"})
         self.assertEqual((entries[0]["title"], entries[0]["native"]), ("Scratch", "pi"))
-        self.assertEqual(shown(pi, hidden={"termw1:p1": entries[0]["mark"]}), ([], ["w1:p1"]))
+        self.assertEqual(shown(pi, hidden={"pi:terminal:termw1:p1": entries[0]["mark"]}), ([], ["w1:p1"]))
 
     def test_question_in_plain_text_shows_although_herdr_says_idle(self):
         entries, _ = shown(pane("w1:p1", title="A"), sessions=[session("a", "A", state="blocked")])
@@ -209,6 +283,16 @@ class Sources(unittest.TestCase):
         self.assertFalse(sources.parse_codex(t, open_elsewhere=True)["background"])
         self.assertIsNone(sources.parse_codex(t | {"parentThreadId": "p"}))
         self.assertIsNone(sources.parse_codex(t | {"ephemeral": True}))
+
+    def test_codex_filters_helpers_but_keeps_independent_forks(self):
+        t = {"id": "fork", "sessionId": "root", "forkedFromId": "root"}
+        root = session("root", tool="codex", updated=NOW)
+        fork = sources.parse_codex(t | {"createdAt": NOW})
+        self.assertEqual(sources.session_key(fork), "codex:fork")
+        self.assertTrue(wanted(root, [root, fork], {}, NOW))
+        for fields in ({"source": {"subAgent": {"other": "guardian"}}}, {"threadSource": "tui_side_chat"},
+                       {"attachedToThreadId": "root"}):
+            self.assertIsNone(sources.parse_codex(t | fields))
 
     def test_one_broken_source_keeps_the_other(self):
         with mock.patch.object(sources, "claude_sessions", side_effect=RuntimeError("boom")), \
@@ -332,6 +416,21 @@ class Repo(unittest.TestCase):
 
 
 class Store(unittest.TestCase):
+    def test_scope_existing_settings_only_for_unambiguous_keys(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(store, "STATE", Path(d)):
+            store.set_alias("a", "Old")
+            store.set_alias("claude:a", "New")
+            store.set_draft("a", "Unsent")
+            store.set_draft("b", "Unknown owner")
+            with store.edit("hidden") as hidden:
+                hidden["/pi.jsonl"] = "rest:"
+            pairs = {("a", "claude:a"), ("b", "codex:b"), ("b", "claude:b"), ("/pi.jsonl", "pi:c")}
+            store.scope_sessions(pairs)
+            store.scope_sessions(pairs)
+            self.assertEqual(store.load("aliases")["claude:a"], "New")
+            self.assertEqual(store.load("drafts"), {"claude:a": "Unsent", "b": "Unknown owner"})
+            self.assertEqual(store.load("hidden"), {"pi:c": "rest:"})
+
     def test_edit_saves_and_empty_removes(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(store, "STATE", Path(d)):
             store.set_alias("a", "登录")
@@ -462,12 +561,32 @@ class List(unittest.TestCase):
         return next(y for y, k in self.card.spots.items() if k == key)
 
     def test_active_then_all_and_back(self):
-        active = ["/code/a", "a", "/code/b", "b", "termw1:p4"]
-        self.assertEqual((self.keys(), self.card.picked), (active, "a"))
+        active = ["/code/a", "claude:a", "/code/b", "claude:b", "pi:terminal:termw1:p4"]
+        self.assertEqual((self.keys(), self.card.picked), (active, "claude:a"))
         self.press("A")
-        self.assertEqual(self.keys(), ["/code/a", "a", "/code/b", "b", "c", "termw1:p4", "/code/c", "old"])
+        self.assertEqual(self.keys(), ["/code/a", "claude:a", "/code/b", "claude:b", "claude:c",
+                                       "pi:terminal:termw1:p4", "/code/c", "claude:old"])
         self.press("a")
         self.assertEqual(self.keys(), active)
+
+    def test_same_id_in_two_tools_keeps_separate_actions(self):
+        data = json.loads((store.STATE / "s.json").read_text())
+        data["sessions"].append(session("a", "Codex", tool="codex", state="working"))
+        (store.STATE / "s.json").write_text(json.dumps(data))
+        self.snap["panes"].append(pane("w1:p5", "codex", "Codex | app", status="working"))
+        store.set_alias("claude:a", "Claude alias")
+        store.set_draft("claude:a", "Claude draft")
+        self.card.load()
+        self.assertEqual(self.card.entry()["title"], "Claude alias")
+        self.assertEqual(self.card.panes(self.card.entry()), ["w1:p1"])
+        self.press(" ", "a")
+        self.card.pick("codex:a")
+        e = self.card.entry()
+        self.assertEqual((e["title"], self.card.panes(e)), ("Codex", ["w1:p5"]))
+        self.assertNotIn("codex:a", store.load("hidden"))
+        self.assertEqual(sources.open_argv(e["session"]), ["codex", "resume", "a"])
+        self.press("r")
+        self.assertEqual(self.card.ask[3].text, "")
 
     def test_a_session_you_look_at_stays_listed(self):
         self.snap["panes"][1]["agent_status"] = "idle"
@@ -475,21 +594,22 @@ class List(unittest.TestCase):
         data["sessions"][1]["state"] = "idle"
         (store.STATE / "s.json").write_text(json.dumps(data))
         self.card.load()
-        self.assertIn("b", self.keys())
+        self.assertIn("claude:b", self.keys())
 
     def test_folding_is_remembered(self):
         self.press("left")
-        self.assertEqual((self.keys(), self.card.picked), (["/code/a", "/code/b", "b", "termw1:p4"], "/code/a"))
+        self.assertEqual((self.keys(), self.card.picked),
+                         (["/code/a", "/code/b", "claude:b", "pi:terminal:termw1:p4"], "/code/a"))
         self.assertEqual(store.load("options")["folded"], ["/code/a"])
         self.assertIn("▲1", self.card.list_rows(100, 20)[1])
         self.press("enter")
-        self.assertIn("a", self.keys())
+        self.assertIn("claude:a", self.keys())
 
     def test_hidden_session_keeps_its_pane(self):
         self.press(" ")
-        self.assertNotIn("a", self.keys())
+        self.assertNotIn("claude:a", self.keys())
         self.press("a")
-        self.assertEqual(next(e for k, e in self.card.rows if k == "a")["pane"], "w1:p1")
+        self.assertEqual(next(e for k, e in self.card.rows if k == "claude:a")["pane"], "w1:p1")
 
     def test_only_y_confirms(self):
         for key, calls in (("n", 0), ("enter", 0), ("x", 0), (("paste", "y"), 0), (("mouse", "left", 3, 3), 0), ("y", 1)):
@@ -501,39 +621,40 @@ class List(unittest.TestCase):
 
     def test_confirms_what_was_asked_about(self):
         self.press("x")
-        self.card.picked = "b"  # the list changed while the question was open
+        self.card.picked = "claude:b"  # the list changed while the question was open
         self.press("y")
         action, e, panes = self.card.remove.call_args[0]
-        self.assertEqual((action, e["key"], panes), ("archive", "a", ["w1:p1"]))
+        self.assertEqual((action, e["key"], panes), ("archive", "claude:a", ["w1:p1"]))
 
     def test_right_click_menu(self):
-        y = self.line("b")
+        y = self.line("claude:b")
         self.press(("mouse", "right", 9, y), ("mouse", None, 9, y))
-        self.assertEqual((self.card.picked, self.card.ask[0]), ("b", "menu"))
+        self.assertEqual((self.card.picked, self.card.ask[0]), ("claude:b", "menu"))
         row, col, *_ = self.card.box
         self.press(("mouse", "left", col + 2, row + 5), ("mouse", None, col + 2, row + 5))
-        self.assertEqual((self.card.ask[0], self.card.ask[1], self.card.ask[2]["key"]), ("confirm", "archive", "b"))
+        self.assertEqual((self.card.ask[0], self.card.ask[1], self.card.ask[2]["key"]),
+                         ("confirm", "archive", "claude:b"))
         self.press("y")
         self.assertEqual(self.card.remove.call_count, 1)
 
     def test_click_beside_the_menu_only_closes_it(self):
-        self.press("m", ("mouse", "left", 100, self.line("b")))
-        self.assertEqual((self.card.ask, self.card.picked), (None, "a"))
+        self.press("m", ("mouse", "left", 100, self.line("claude:b")))
+        self.assertEqual((self.card.ask, self.card.picked), (None, "claude:a"))
 
     def test_clicks(self):
-        y = self.line("b")
+        y = self.line("claude:b")
         self.press(("mouse", "left", 9, y))
-        self.assertEqual((self.card.picked, self.card.open.call_count), ("b", 0))
+        self.assertEqual((self.card.picked, self.card.open.call_count), ("claude:b", 0))
         self.press(("mouse", "left", 9, y))
         self.assertEqual(self.card.open.call_count, 1)
         self.press(("mouse", "left", 9, self.line("/code/b")))
-        self.assertNotIn("b", self.keys())
+        self.assertNotIn("claude:b", self.keys())
 
     def test_list_follows_the_selection_but_lets_you_scroll(self):
         self.press("a")
-        self.card.pick("old")
+        self.card.pick("claude:old")
         self.card.list_rows(80, 4)
-        self.assertIn("old", self.card.spots.values())
+        self.assertIn("claude:old", self.card.spots.values())
         self.card.mouse("wheel up", 0, 0)
         self.card.mouse("wheel up", 0, 0)
         self.card.list_rows(80, 4)
@@ -569,10 +690,10 @@ class List(unittest.TestCase):
             self.assertEqual(self.card.entry()["title"], "A")
 
     def test_usage_and_git_of_the_selected_session(self):
-        self.card.pick("b")
-        self.card.facts = {("usage", "b", True): ("24m ↑ 5M ↓ 7k", float("inf")),
+        self.card.pick("claude:b")
+        self.card.facts = {("usage", "claude:b", True): ("24m ↑ 5M ↓ 7k", float("inf")),
                            ("git", "/code/b"): ("main · clean", float("inf"))}
-        row = self.line("b")
+        row = self.line("claude:b")
         lines = self.card.screen(120, 40)[0]
         self.assertIn("24m ↑ 5M ↓ 7k", lines[row])
         details = "\n".join(lines[row + 1:])
@@ -584,10 +705,10 @@ class List(unittest.TestCase):
         self.card.results.put(("finished", "archive", e, None, "uncommitted changes", child))
         self.card.take_results()
         self.assertIn("uncommitted changes", self.card.note[0])
-        self.assertIn("a", self.keys())
+        self.assertIn("claude:a", self.keys())
         self.card.results.put(("finished", "archive", e, "Archived.", None, child))
         self.card.take_results()
-        self.assertNotIn("a", self.keys())
+        self.assertNotIn("claude:a", self.keys())
 
 
 class Upkeep(unittest.TestCase):
@@ -613,8 +734,62 @@ class Upkeep(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
         w = panel.Watcher()
-        w.found["claude"] = [s | {"updated": time.time()} for s in sessions]
+        for s in sessions:
+            w.found[s["tool"]].append(s | {"updated": time.time()})
         return w
+
+    def test_codex_question_keeps_the_same_tab_and_alert(self):
+        s = session("a", "Fix | docs", "/tmp", tool="codex", state="working")
+        w = self.watcher(s)
+        for prefix in ("", "[ . ] Action Required | ", "[ ! ] Action Required | ", ""):
+            status = "blocked" if prefix else "working"
+            p = pane("w1:p1", "codex", prefix + "Fix | docs | tmp", cwd="/tmp", status=status)
+            w.polls += 1
+            self.assertEqual(self.tick(w, snapshot(p)), [])
+            entries, _ = shown(p, sessions=[s])
+            self.assertEqual([(e["key"], e["state"]) for e in entries], [("codex:a", status)])
+
+    def test_poll_shares_only_the_binding_with_the_card(self):
+        w = self.watcher()
+        p = pane("w1:p1", "codex", "Compacting", status="working")
+        snap = snapshot(p)
+        s = session("a", "Work", tool="codex", state="working")
+        info = {"foreground_processes": [{"pid": 2, "name": "codex", "argv": ["codex", "private prompt"]}]}
+        with mock.patch.object(panel, "collect", return_value=([s], {})), \
+                mock.patch.object(panel.herdr, "rpc", return_value={"process_info": info}), \
+                mock.patch.object(panel.herdr, "snapshot", return_value=snap):
+            p["agent_session"] = {"value": "a"}
+            w.poll()
+            del p["agent_session"]
+            for _ in range(2):
+                w.poll()
+                self.assertEqual(self.tick(w, snap), [])
+            data = panel.server_file("sessions").read_text()
+            self.assertNotIn("private prompt", data)
+            self.assertEqual(json.loads(data)["running"]["w1:p1"]["id"], "a")
+            c = card.Card(p["pane_id"])
+            c.load()
+            self.assertEqual(c.owners, {"w1:p1": "codex:a"})
+            self.assertEqual([e["key"] for e in c.entries], ["codex:a"])
+
+    def test_waiting_live_client_keeps_herdr_alert(self):
+        w = self.watcher(session("a", "A", tool="codex", state="working"))
+        p = pane("w1:p1", "codex", status="blocked", bg_sid="a", bg_live="1")
+        self.assertEqual(self.tick(w, snapshot(p)), [])
+
+    def test_placeholder_keeps_native_id_and_tool(self):
+        w = self.watcher(session("native", "Work", "/tmp", tool="codex", state="working"))
+        snap = snapshot(pane("w1:p1", agent=None, cwd="/tmp"))
+        with mock.patch.object(panel.herdr, "set_tokens") as tokens:
+            self.tick(w, snap)
+            w.polls += 1
+            calls = self.tick(w, snap)
+        opened = next(params for method, params in calls if method == "plugin.pane.open")
+        self.assertEqual(json.loads(opened["env"]["ARGUS_SESSION"])["id"], "native")
+        meta = tokens.call_args.args[1]
+        self.assertEqual((meta["bg_tool"], meta["bg_sid"]), ("codex", "native"))
+        p = pane("w1:p9", agent=None, cwd="/tmp", **meta)
+        self.assertFalse(any(m in ("plugin.pane.open", "pane.close") for m, _ in self.tick(w, snapshot(p))))
 
     def test_one_refused_tab_does_not_stop_the_others(self):
         w = self.watcher(session("a", cwd="/usr"), session("b", cwd="/tmp"))
@@ -633,7 +808,7 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(store.load("hidden"), {})
         self.tick(w, snapshot(own, other) | {"layouts": []})
         self.tick(w, snapshot(other) | {"layouts": []})
-        self.assertEqual(store.load("hidden"), {"a": mark(s)})
+        self.assertEqual(store.load("hidden"), {"claude:a": mark(s)})
 
     def test_archiving_closes_the_tab_without_hiding_the_session(self):
         # Else the session would stay out of the panel after you restore it.
@@ -647,7 +822,7 @@ class Upkeep(unittest.TestCase):
 
     def test_alias_reaches_the_tab_of_any_agent_but_not_a_tab_you_named(self):
         w = self.watcher()
-        store.set_alias("termw1:p1", "Scratch")
+        store.set_alias("pi:terminal:termw1:p1", "Scratch")
         for have, label, renamed in (("pi", "pi", True), ("1", None, True), ("mine", None, False)):
             p = pane("w1:p1", "pi", "changing title", **({"bg_label": label} if label else {}))
             snap = snapshot(p) | {"layouts": []}

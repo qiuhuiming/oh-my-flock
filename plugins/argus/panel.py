@@ -17,8 +17,8 @@ import herdr
 import store
 import sources
 import usage
-from sources import DAY, collect
-from text import clean, clip, short_dir
+from sources import DAY, collect, pane_sessions, pane_title, session_key, tool_of
+from text import clip, short_dir
 
 BLANK = "\u2800"  # renders empty but, unlike a space, survives herdr's trimming
 ICON = {"blocked": "▲", "failed": "✗", "working": "●", "done": "✓"}  # anything else is ○
@@ -26,7 +26,6 @@ LOGO = {"claude": "\ue4c0", "codex": "\ue4c1", "agy": "\ue4c2", "pi": "\ue4c3"} 
 SYMBOL = {"claude": "✻", "codex": "֎", "agy": "Λ", "pi": "π"}
 RANK = {"blocked": 0, "failed": 1, "done": 2, "working": 3}
 SHELF = "background"  # workspace for sessions whose folder has no workspace
-SHELLS = {"sh", "bash", "zsh", "fish", "dash", "nu", "login"}
 PLACEHOLDER = "Background session"  # pane title in herdr-plugin.toml; survives a herdr restart
 TICK_S, POLL_S = 0.25, 3
 
@@ -59,54 +58,13 @@ def project(cwd: str) -> str:
 
 def wanted(s: dict, sessions: list[dict], hidden: dict, now: float) -> bool:
     """Whether a background session belongs in the panel."""
-    if not s["background"] or hidden.get(s["id"]) == mark(s):
+    if not s["background"] or hidden.get(session_key(s)) == mark(s):
         return False
     if s["state"] in ("blocked", "working"):
         return True
     if now - s["updated"] > DAY:
         return False
-    # Moving a session to the background can leave the original behind, idle, under the same name.
-    return not any(f["parent"] == s["id"] and f["started"] > s["updated"] - 60 for f in sessions)
-
-
-def tool_of(p: dict) -> str:
-    """Placeholders are "claude-bg" to herdr: once a client has exited, it ignores "claude" there."""
-    return (p.get("agent") or "").removesuffix("-bg")
-
-
-def pane_sessions(panes: list[dict], sessions: list[dict], running: dict[str, str]) -> dict[str, str]:
-    """Pane ID -> the session it shows.
-
-    The title is the best witness: `claude agents` moves between sessions without telling herdr.
-    Failing that, a placeholder and herdr's integrations record the ID, and `running` has what
-    the panes' processes say, with "" for a pane where only a shell is left.
-    """
-    known = {s["id"] for s in sessions}
-    named: dict[tuple, list[dict]] = {}
-    for s in sessions:
-        named.setdefault((s["tool"], clean(s["name"]).strip()), []).append(s)
-    out = {}
-    for p in panes:
-        if not p.get("agent") or running.get(p["pane_id"]) == "":
-            continue
-        folder = p.get("foreground_cwd") or p.get("cwd")
-        own = ((p.get("tokens") or {}).get("bg_sid") or (p.get("agent_session") or {}).get("value")
-               or running.get(p["pane_id"]))
-        hits = named.get((tool_of(p), pane_title(p)), [])
-        if tool_of(p) == "codex":
-            hits = [s for s in hits if s["cwd"] == folder]
-        if len(hits) > 1:
-            hits = [s for s in hits if s["id"] == own] or [s for s in hits if s["cwd"] == folder]
-        if len(hits) == 1:
-            out[p["pane_id"]] = hits[0]["id"]
-        elif own in known:
-            out[p["pane_id"]] = own
-    return out
-
-
-def pane_title(p: dict) -> str:
-    title = p.get("terminal_title_stripped") or ""
-    return title.rsplit(" | ", 1)[0] if tool_of(p) == "codex" else title  # "<name> | <folder>"
+    return not sources.harness_for(s["tool"]).moved(s, sessions)
 
 
 def is_placeholder(p: dict) -> bool:
@@ -118,27 +76,30 @@ def is_live(p: dict) -> bool:
     return "bg_live" in (p.get("tokens") or {})
 
 
-def entry(p: dict | None, s: dict | None, names: dict) -> dict:
+def entry(p: dict | None, s: dict | None, names: dict, key: str | None = None) -> dict:
     """One line of the panel, or of the full list when the session has no pane."""
     pane = p or {}
     status = pane.get("agent_status")
-    if s and phase(s["state"]) == "needs" and (is_placeholder(pane) or status != "working"):
+    if status == "blocked" and is_live(pane):
+        state = "blocked"
+    elif s and phase(s["state"]) == "needs" and (is_placeholder(pane) or status != "working"):
         state = s["state"]  # herdr doesn't see a question asked in plain text
     elif s and (not p or is_placeholder(pane) or status == "unknown"):
         state = "working" if s["state"] == "working" else "done" if status == "done" else "idle"
     else:
         state = status if status in ICON else "idle"
-    key = s["id"] if s else (pane.get("agent_session") or {}).get("value") or pane["terminal_id"]
+    tool = s["tool"] if s else tool_of(pane)
+    key = key or (session_key(s) if s else sources.terminal_key(pane))
     native = s["name"] if s else pane_title(pane) or pane.get("label") or "New session"
     tokens = pane.get("tokens") or {}
     return {"key": key, "session": s, "pane": pane.get("pane_id"), "tab": pane.get("tab_id"),
-            "tool": s["tool"] if s else tool_of(pane), "title": names.get(key) or native, "native": native,
+            "tool": tool, "title": names.get(key) or native, "native": native,
             "cwd": (s or {}).get("cwd") or pane.get("foreground_cwd") or pane.get("cwd") or "/",
             "state": state, "note": s["note"] if s else "", "updated": s["updated"] if s else 0,
             "mark": mark(s) if s else f"{phase(state)}:", "label": tokens.get("bg_label")}
 
 
-def build(snap: dict, sessions: list[dict], running: dict[str, str], names: dict, hidden: dict,
+def build(snap: dict, sessions: list[dict], running: dict[str, dict], names: dict, hidden: dict,
           tree: bool) -> tuple[list[dict], list[str], dict[str, str]]:
     """The panel's entries in order, panes to leave out, and which session each pane shows."""
     space = {w["workspace_id"]: w["number"] for w in snap["workspaces"]}
@@ -146,19 +107,19 @@ def build(snap: dict, sessions: list[dict], running: dict[str, str], names: dict
     panes = sorted((p for p in snap["panes"] if p.get("agent")),
                    key=lambda p: (space.get(p["workspace_id"], 0), tab.get(p["tab_id"], 0)))
     owners = pane_sessions(panes, sessions, running)
-    known = {s["id"]: s for s in sessions}
+    known = {session_key(s): s for s in sessions}
     # A session open in several panes is listed once: where you are, else a pane you opened.
     best: dict[str, dict] = {}
     for p in sorted(panes, key=lambda p: (not p["focused"], is_placeholder(p), not is_live(p))):
-        if p["pane_id"] in owners:
-            best.setdefault(owners[p["pane_id"]], p)
+        if sid := owners.get(p["pane_id"]):
+            best.setdefault(sid, p)
     entries, leave_out = [], []
     for p in panes:
-        if running.get(p["pane_id"]) == "":
+        if owners.get(p["pane_id"]) == "":
             leave_out.append(p["pane_id"])
             continue
         sid = owners.get(p["pane_id"])
-        e = entry(p, known.get(sid), names)
+        e = entry(p, known.get(sid), names, sid)
         if (sid and best[sid] is not p) or hidden.get(e["key"]) == e["mark"]:
             leave_out.append(p["pane_id"])
         else:
@@ -241,7 +202,7 @@ def publish(snap: dict, entries: list[dict], leave_out: list[str], tree: bool) -
                 pass  # closed since the snapshot
 
 
-def refresh(sessions: list[dict], running: dict[str, str]
+def refresh(sessions: list[dict], running: dict[str, dict]
             ) -> tuple[dict, list[dict], list[str], dict[str, str]]:
     """Bring the panel's text up to date."""
     snap, tree = herdr.snapshot(), tree_enabled()
@@ -303,7 +264,8 @@ def place(s: dict, title: str, snap: dict, open_now: bool = False) -> str:
                      workspace_id=space, cwd=cwd, focus=False, env=env)["plugin_pane"]["pane"]
     label = clip(title, 24)
     # The row appears with the report, so it needs a text by then. The next refresh completes it.
-    herdr.set_tokens(pane["pane_id"], {"bg_sid": s["id"], "bg_label": label, "bg_sort": "999",
+    herdr.set_tokens(pane["pane_id"], {"bg_sid": s["id"], "bg_tool": s["tool"], "bg_label": label,
+                                       "bg_sort": "999",
                                        "bg_title": clip(f"{BLANK * 2}  {title}", 76)})
     herdr.rpc("tab.rename", tab_id=pane["tab_id"], label=label)  # before the report: alerts show it
     report(pane["pane_id"], s)
@@ -405,7 +367,7 @@ class Watcher:
     def __init__(self):
         self.found: dict[str, list[dict]] = {"claude": [], "codex": []}
         self.errors: dict[str, str] = {}
-        self.running: dict[str, str] = {}  # pane -> session, according to its processes
+        self.running: dict[str, dict] = {}  # foreground client per pane
         self.mine: dict[str, tuple[str, str]] = {}  # session -> (pane, workspace) of its placeholder
         self.polls, self.since = 0, {}  # session -> poll at which it lost its pane, or vanished
         self.told: dict[str, tuple] = {}  # pane -> what it showed and what we last reported
@@ -421,30 +383,21 @@ class Watcher:
                 self.found[tool] = [s for s in found if s["tool"] == tool]
         self.polls += 1
         snap = herdr.snapshot()
-        owners = pane_sessions(snap["panes"], self.sessions, {})
-        # herdr can go on calling a pane "claude", with an unknown state, after the client has quit.
-        self.running = {p["pane_id"]: self.process_session(p["pane_id"]) for p in snap["panes"]
-                        if p.get("agent") and not is_placeholder(p)
-                        and (p["pane_id"] not in owners or p["agent_status"] == "unknown")}
+        self.running = {p["pane_id"]: self.process_session(p) for p in snap["panes"]
+                        if p.get("agent") and not is_placeholder(p)}
+        if not self.errors:
+            store.scope_sessions(sources.stored_keys(snap["panes"], self.sessions))
         store.write(server_file("sessions"), json.dumps(
             {"sessions": self.sessions, "running": self.running, "errors": self.errors}))
 
-    def process_session(self, pane: str) -> str | None:
-        """The session a pane's command line or process ID points to, or "" if only a shell is left."""
+    def process_session(self, p: dict) -> dict:
+        pane = p["pane_id"]
         try:
             info = herdr.rpc("pane.process_info", pane_id=pane)["process_info"]
         except herdr.HerdrError:
-            return None
+            return {}
         running = info.get("foreground_processes", [])
-        if running and all((x.get("name") or "").lstrip("-") in SHELLS for x in running):
-            return ""
-        for x in running:
-            argv = x.get("argv") or []
-            for s in self.sessions:
-                if x.get("pid") == s["pid"] or (argv[1:2] in (["attach"], ["resume"])
-                                                and argv[2:3] in ([s["short"]], [s["id"]])):
-                    return s["id"]
-        return None
+        return sources.process_ref(p, running, self.sessions, self.running.get(pane))
 
     def lasting(self, key: str, now: bool) -> bool:
         """True once something has held for two polls. Names and lists lag behind for a moment."""
@@ -456,8 +409,8 @@ class Watcher:
     def tick(self) -> None:
         snap, entries, leave_out, owners = refresh(self.sessions, self.running)
         panes = {p["pane_id"]: p for p in snap["panes"]}
-        known = {s["id"]: s for s in self.sessions}
-        places = {pane: owners.get(pane) or p["tokens"]["bg_sid"]
+        known = {session_key(s): s for s in self.sessions}
+        places = {pane: owners.get(pane) or f'{tool_of(p)}:{p["tokens"]["bg_sid"]}'
                   for pane, p in panes.items() if is_placeholder(p)}
         before, self.mine = self.mine, {
             sid: (pane, panes[pane]["workspace_id"]) for pane, sid in places.items()}
@@ -473,7 +426,7 @@ class Watcher:
             if removed or ((pane in leave_out or gone or (s and over(s))) and not p["focused"] and not is_live(p)):
                 self.mine.pop(sid, None)  # so that this doesn't look like you closing it
                 herdr.rpc("pane.close", pane_id=pane)
-            elif s and not in_step(p, s):
+            elif s and not in_step(p, s) and not (is_live(p) and p["agent_status"] == "blocked"):
                 now = (p.get("agent"), p["agent_status"], s["state"])
                 if self.told.get(pane) != now:  # herdr may ignore a report; don't repeat it
                     self.told[pane] = now
@@ -481,12 +434,13 @@ class Watcher:
             else:
                 self.told.pop(pane, None)
 
-        names, shown = store.load("aliases"), set(owners.values())
+        names, shown = store.load("aliases"), set(owners.values()) | set(places.values())
         for s in self.sessions:
-            key = f"new:{s['id']}"
-            if self.lasting(key, s["id"] not in shown and not over(s)):
+            sid = session_key(s)
+            key = f"new:{sid}"
+            if self.lasting(key, sid not in shown and not over(s)):
                 try:
-                    place(s, names.get(s["id"]) or s["name"], snap)
+                    place(s, names.get(sid) or s["name"], snap)
                 except herdr.HerdrError:
                     self.since[key] = self.polls  # try again after the next poll, and go on
                     log_error()
@@ -549,7 +503,7 @@ class Watcher:
         while misses < 20:  # herdr is gone: nothing left to feed
             try:
                 if herdr.server_id() != server:  # a new herdr: whatever we had there is gone
-                    self.mine, self.since, self.told = {}, {}, {}
+                    self.mine, self.since, self.told, self.running = {}, {}, {}, {}
                     self.sweep()
                     set_view()
                     server = herdr.server_id()

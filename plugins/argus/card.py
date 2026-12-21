@@ -220,25 +220,27 @@ class Card:
             return  # the watcher is still starting
         self.sessions, self.errors, self.loaded = data["sessions"], data["errors"], True
         if self.older is not None:
-            fresh = {s["id"] for s in self.sessions}
-            self.sessions += [s for s in self.older if s["id"] not in fresh]
+            fresh = {sources.session_key(s) for s in self.sessions}
+            self.sessions += [s for s in self.older if sources.session_key(s) not in fresh]
         self.snap, names, hidden = herdr.snapshot(), store.load("aliases"), store.load("hidden")
         listed, leave_out, self.owners = panel.build(self.snap, self.sessions, data["running"], names, hidden,
                                                      panel.tree_enabled())
         for n, e in enumerate(listed, 1):
             e["number"] = n  # as in the sidebar
-        self.arrange(listed, listed + self.rest(listed, leave_out, data["running"], names))
+        self.arrange(listed, listed + self.rest(listed, leave_out, names))
 
-    def rest(self, listed: list[dict], leave_out: list[str], running: dict[str, str], names: dict) -> list[dict]:
+    def rest(self, listed: list[dict], leave_out: list[str], names: dict) -> list[dict]:
         """What the sidebar doesn't list: hidden, older, or open outside herdr."""
-        inside, known = {e["key"] for e in listed}, {s["id"]: s for s in self.sessions}
+        inside = {e["key"] for e in listed}
+        known = {sources.session_key(s): s for s in self.sessions}
         out = {}
         for p in self.snap["panes"]:
-            if p["pane_id"] in leave_out and running.get(p["pane_id"]) != "":
-                e = panel.entry(p, known.get(self.owners.get(p["pane_id"])), names)
+            sid = self.owners.get(p["pane_id"])
+            if p["pane_id"] in leave_out and sid != "":
+                e = panel.entry(p, known.get(sid), names, sid)
                 out.setdefault(e["key"], e)
         for s in self.sessions:
-            out.setdefault(s["id"], panel.entry(None, s, names))
+            out.setdefault(sources.session_key(s), panel.entry(None, s, names))
         return sorted((e for k, e in out.items() if k not in inside), key=self.urgency)
 
     def arrange(self, listed: list[dict], everything: list[dict]) -> None:

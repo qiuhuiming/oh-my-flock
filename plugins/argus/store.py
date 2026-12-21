@@ -39,6 +39,23 @@ def edit(name: str):
             write(STATE / f"{name}.json", json.dumps(data, ensure_ascii=False, indent=1))
 
 
+def scope_sessions(pairs: set[tuple[str, str]]) -> None:
+    """Move old unqualified keys only when the session has a single known owner."""
+    owners = {}
+    for old, key in pairs:
+        if owners.setdefault(old, key) != key:
+            owners[old] = None
+    for name in ("aliases", "hidden", "drafts"):
+        old_keys = owners.keys() & load(name).keys()
+        if not old_keys:
+            continue
+        with edit(name) as data:
+            for old in old_keys:
+                key = owners[old]
+                if key and key not in data and old in data:
+                    data[key] = data.pop(old)
+
+
 def set_alias(key: str, alias: str) -> None:
     """An empty alias goes back to the session's own name."""
     with edit("aliases") as names:

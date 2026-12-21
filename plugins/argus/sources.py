@@ -1,4 +1,4 @@
-"""Claude Code and Codex sessions: list them, read what they ask, reply, archive, delete.
+"""Identify Herdr clients and manage Claude Code and Codex background sessions.
 
 Listing is read-only and never starts Codex's daemon. `reply` and `remove` change a session.
 """
@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
 import signal
 import socket
@@ -17,6 +18,7 @@ import struct
 import subprocess
 import termios
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import herdr  # also extends PATH
@@ -31,6 +33,218 @@ OPEN_IT = "Press enter to open it and answer there."
 
 class NotSent(RuntimeError):
     """The reply wasn't delivered. The message says why."""
+
+
+# ------------------------------------------------------------------ pane identity
+
+def session_key(s: dict) -> str:
+    """Only Argus keys include the tool. Native commands and bg_sid use the original ID."""
+    return f"{s['tool']}:{s['id']}"
+
+
+def tool_of(p: dict) -> str:
+    return (p.get("agent") or (p.get("tokens") or {}).get("bg_tool") or "").removesuffix("-bg")
+
+
+class Harness:
+    """Resolve a Herdr pane to a native conversation, even between session polls."""
+
+    open_command = None
+    open_field = "id"
+    picker_command = None
+
+    def moved(self, s: dict, sessions: list[dict]) -> bool:
+        return False
+
+    def title(self, p: dict) -> str:
+        return p.get("terminal_title_stripped") or ""
+
+    def is_client(self, tool: str, name: str, argv: list[str]) -> bool:
+        return name == tool or bool(argv and os.path.basename(argv[0]) == tool)
+
+    def path_id(self, path: Path) -> str | None:
+        return None
+
+    def native(self, p: dict) -> str | None:
+        ref = p.get("agent_session") or {}
+        value = ref.get("value")
+        if ref.get("agent_id") or ref.get("agent", tool_of(p)) != tool_of(p):
+            return None
+        if not isinstance(value, str) or not value:
+            return None
+        if ref.get("kind", "id") == "id":
+            return value
+        if ref.get("kind") == "path" and os.path.isabs(value):
+            return self.path_id(Path(value))
+        return None
+
+    def resolve(self, p: dict, process: dict, hits: list[dict]) -> str | None:
+        tokens = p.get("tokens") or {}
+        if tokens.get("bg_sid") and not tokens.get("bg_live"):
+            return tokens["bg_sid"]  # a detached client can leave a stale title and hook
+        sid = self.native(p) or process.get("id") or tokens.get("bg_sid")
+        if sid:
+            return sid
+        folder = p.get("foreground_cwd") or p.get("cwd")
+        local = [s for s in hits if s["cwd"] == folder]
+        return local[0]["id"] if len(local) == 1 else None
+
+
+class Claude(Harness):
+    open_command = "attach"
+    open_field = "short"
+    picker_command = "agents"
+
+    def moved(self, s: dict, sessions: list[dict]) -> bool:
+        # Moving to the background can leave an idle copy under the original name.
+        return any(f["tool"] == s["tool"] and f["parent"] == s["id"]
+                   and f["started"] > s["updated"] - 60 for f in sessions)
+
+    def path_id(self, path: Path) -> str | None:
+        if path.suffix == ".jsonl" and "subagents" not in path.parts:
+            return path.stem
+        return None
+
+    def resolve(self, p: dict, process: dict, hits: list[dict]) -> str | None:
+        # The agents picker can switch without a SessionStart. An attached client may
+        # also have moved away from its placeholder's original session.
+        tokens = p.get("tokens") or {}
+        movable = tokens.get("bg_live") and self.native(p) in (None, tokens.get("bg_sid"))
+        if (process.get("picker") or movable) and len(hits) == 1:
+            return hits[0]["id"]
+        return super().resolve(p, process, hits)
+
+
+class Codex(Harness):
+    open_command = "resume"
+
+    def title(self, p: dict) -> str:
+        title = super().title(p)
+        # Codex blinks this prefix while waiting for an answer. Herdr may strip the marker.
+        raw = p.get("terminal_title") or title
+        if raw.startswith(("[ ! ] Action Required | ", "[ . ] Action Required | ")):
+            title = raw.split(" | ", 1)[1]
+        return title.rsplit(" | ", 1)[0]  # "<name> | <folder>"
+
+    def path_id(self, path: Path) -> str | None:
+        match = re.fullmatch(r"rollout-.+-([0-9a-fA-F-]{36})[.]jsonl", path.name)
+        if match:
+            return match[1]
+        return None
+
+
+class Pi(Harness):
+    def is_client(self, tool: str, name: str, argv: list[str]) -> bool:
+        if len(argv) > 1 and os.path.basename(argv[0]) == "node":
+            return os.path.basename(argv[1]) == "pi" or argv[1].endswith("/pi-coding-agent/dist/bundle/cli.js")
+        return super().is_client(tool, name, argv)
+
+    def path_id(self, path: Path) -> str | None:
+        # The extension usually reports a file. Only the header identifies the session;
+        # every message and compaction also has an id of its own.
+        try:
+            if path.suffix == ".jsonl" and path.is_file():
+                return self.header_id(path, path.stat().st_ino)
+        except (OSError, ValueError):
+            pass  # a new file may not have its header yet
+        return f"path:{path}"
+
+    @staticmethod
+    @lru_cache(maxsize=128)
+    def header_id(path: Path, inode: int) -> str:
+        with path.open("rb") as f:
+            header = json.loads(f.readline(16384))
+        if isinstance(header, dict) and header.get("type") == "session":
+            sid = header.get("id")
+            if isinstance(sid, str) and sid:
+                return sid
+        raise ValueError("missing Pi session header")
+
+
+HARNESSES = {"claude": Claude(), "codex": Codex(), "pi": Pi()}
+DEFAULT = Harness()
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "nu", "login"}
+
+
+def harness_for(tool: str) -> Harness:
+    return HARNESSES.get(tool, DEFAULT)
+
+
+def pane_title(p: dict) -> str:
+    return harness_for(tool_of(p)).title(p)
+
+
+def stored_keys(panes: list[dict], sessions: list[dict]) -> set[tuple[str, str]]:
+    """Old state was keyed by native ID, session path or terminal ID."""
+    pairs = {(s["id"], session_key(s)) for s in sessions}
+    for p in panes:
+        tool = tool_of(p)
+        if not tool or (p.get("tokens") or {}).get("bg_sid"):
+            continue
+        sid = harness_for(tool).native(p)
+        if sid:
+            pairs.add((p["agent_session"]["value"], f"{tool}:{sid}"))
+        elif not p.get("agent_session"):
+            pairs.add((p["terminal_id"], terminal_key(p)))
+    return pairs
+
+
+def terminal_key(p: dict) -> str:
+    return f"{tool_of(p)}:terminal:{p['terminal_id']}"
+
+
+def pane_sessions(panes: list[dict], sessions: list[dict], running: dict[str, dict]) -> dict[str, str]:
+    """Pane -> Argus key. A native reference can outlive a gap in the session list."""
+    named: dict[tuple, list[dict]] = {}
+    for s in sessions:
+        named.setdefault((s["tool"], clean(s["name"]).strip()), []).append(s)
+    out = {}
+    for p in panes:
+        tool, pane = tool_of(p), p["pane_id"]
+        if not tool:
+            continue
+        process = running.get(pane, {})
+        if (not isinstance(process, dict) or process.get("terminal") != p["terminal_id"]
+                or process.get("tool") != tool):
+            process = {}
+        if process.get("shell"):
+            out[pane] = ""  # Herdr may still list a client after it has quit
+            continue
+        harness = harness_for(tool)
+        hits = named.get((tool, harness.title(p)), [])
+        sid = harness.resolve(p, process, hits)
+        if sid:
+            out[pane] = f"{tool}:{sid}"
+    return out
+
+
+def process_ref(p: dict, processes: list[dict], sessions: list[dict], previous: dict | None) -> dict:
+    """Keep an observed ID only while the same client owns this terminal."""
+    tool = tool_of(p)
+    harness = harness_for(tool)
+    result = {"terminal": p["terminal_id"], "tool": tool}
+    if processes and all((x.get("name") or "").lstrip("-") in SHELLS for x in processes):
+        return result | {"shell": True}
+    for proc in processes:
+        pid, argv = proc.get("pid"), proc.get("argv") or []
+        if not pid or not harness.is_client(tool, proc.get("name") or "", argv):
+            continue
+        result["pid"] = pid
+        if harness.picker_command and argv[1:2] == [harness.picker_command]:
+            return result | {"picker": True}
+        sid = harness.native(p)
+        if not sid and previous and all(previous.get(k) == v for k, v in result.items()):
+            sid = previous.get("id")
+        if not sid:
+            arg = argv[2] if len(argv) > 2 and argv[1] == harness.open_command else None
+            hits = {s["id"] for s in sessions if s["tool"] == tool and (
+                s["pid"] == pid or (arg and arg in (s["id"], s[harness.open_field])))}
+            if len(hits) == 1:
+                sid = hits.pop()
+        if sid:
+            result["id"] = sid
+        break
+    return result
 
 
 # ------------------------------------------------------------------ Claude
@@ -200,8 +414,10 @@ def codex_question(client: CodexClient, thread: str, flags: list[str]) -> str:
 
 
 def parse_codex(t: dict, open_elsewhere: bool = False) -> dict | None:
-    if t.get("parentThreadId") or t.get("ephemeral"):
-        return None  # subagents, and Codex's own helpers such as title generation
+    source = t.get("source")
+    if (t.get("parentThreadId") or t.get("ephemeral") or t.get("attachedToThreadId")
+            or t.get("threadSource") == "tui_side_chat" or (isinstance(source, dict) and "subAgent" in source)):
+        return None  # child threads, side chats and internal helpers have no tab of their own
     st = t.get("status") or {}
     flags = st.get("activeFlags") or []
     if open_elsewhere:
@@ -294,7 +510,10 @@ def last_message(s: dict) -> str:
 
 
 def open_argv(s: dict) -> list[str]:
-    return ["claude", "attach", s["short"]] if s["tool"] == "claude" else ["codex", "resume", s["id"]]
+    harness = harness_for(s["tool"])
+    if not harness.open_command:
+        raise ValueError("No background client for this agent")
+    return [s["tool"], harness.open_command, s[harness.open_field]]
 
 
 # ------------------------------------------------------------------ replying

@@ -10,7 +10,7 @@ import os
 import time
 from pathlib import Path
 
-from sources import CLAUDE_HOME, timestamp
+from sources import CLAUDE_HOME, session_key, timestamp
 from text import count, span
 
 # Only lines with one of these are worth parsing. Logs can be over 100 MB.
@@ -86,16 +86,17 @@ def line(s: dict | None, working: bool) -> str:
     """"1h24m ↑ 58.5M ↓ 758.7k": the turn so far, if it's working, and the session's tokens. Or ""."""
     if not s or s["tool"] not in MARKS or not s["id"]:
         return ""
+    key = session_key(s)
     try:
-        log = LOGS.get(s["id"])
+        log = LOGS.get(key)
         if not log:
             path = find(s)
             if not path:
                 return ""
-            log = LOGS[s["id"]] = Log(s["tool"], path)
+            log = LOGS[key] = Log(s["tool"], path)
         log.read()
     except OSError:  # moved or deleted: look for it again next time
-        LOGS.pop(s["id"], None)
+        LOGS.pop(key, None)
         return ""
     sent, received = (sum(n) for n in zip(*log.spent.values())) if log.spent else (0, 0)
     return " ".join(([span(time.time() - log.since)] if working and log.since else [])
