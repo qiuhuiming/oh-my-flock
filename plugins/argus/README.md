@@ -73,7 +73,9 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 - Finished sessions stay for 24 hours. Closing a session's tab hides it, the same as `space`.
 - Every background session has a tab. Until you go there it's a light placeholder (about 20 MB). Then it
   runs `claude attach` or `codex resume`. Leaving the session brings the placeholder back.
-- A single-pane tab follows the session name or alias. While the name loads, it shows the agent name.
+- Single-pane agent tabs show the same icon as the panel, followed by the session name or alias.
+  Press `i` in the list to switch both between logos and plain symbols. While the name loads, the tab
+  shows the icon and agent name. The icon goes away when you return to the shell.
   Argus treats a label equal to the tab's position in its workspace as the default, even if you typed
   that number yourself. Other custom labels and tabs with multiple panes stay as you left them.
 - To make the panel taller, drag the line above "agents" up.

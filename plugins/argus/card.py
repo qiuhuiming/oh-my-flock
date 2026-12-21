@@ -619,9 +619,10 @@ class Card:
         if not shutil.which(tool):
             self.note = (f"`{tool}` isn't installed.", RED)
             return
-        made = herdr.rpc("tab.create", workspace_id=pane.get("workspace_id"), cwd=folder, label=tool, focus=False)
+        label = panel.tab_label(tool, tool, panel.icons())
+        made = herdr.rpc("tab.create", workspace_id=pane.get("workspace_id"), cwd=folder, label=label, focus=False)
         new = made["root_pane"]["pane_id"]
-        herdr.set_tokens(new, {"bg_label": tool})  # the tab takes the session's name later
+        herdr.set_tokens(new, {"bg_label": label})  # the tab takes the session's name later
         herdr.rpc("pane.send_input", pane_id=new, text=tool, keys=["enter"])
         herdr.rpc("tab.focus", tab_id=made["tab"]["tab_id"])
         self.close = True

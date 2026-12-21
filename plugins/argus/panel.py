@@ -45,6 +45,13 @@ def icons() -> dict[str, str]:
     return LOGO if store.load("options").get("logos") else SYMBOL
 
 
+def tab_label(tool: str, title: str, logos: dict[str, str]) -> str:
+    """Keep the icon inside the tab's 24 cells and out of the saved session name."""
+    for style in (SYMBOL, LOGO):
+        title = title.removeprefix(style.get(tool, "•") + " ")
+    return clip(f"{logos.get(tool, '•')} {title}", 24)
+
+
 def tree_enabled() -> bool:
     return not store.load("options").get("flat")
 
@@ -262,7 +269,7 @@ def place(s: dict, title: str, snap: dict, open_now: bool = False) -> str:
         env["ARGUS_OPEN"] = "1"
     pane = herdr.rpc("plugin.pane.open", plugin_id=herdr.PLUGIN, entrypoint="session", placement="tab",
                      workspace_id=space, cwd=cwd, focus=False, env=env)["plugin_pane"]["pane"]
-    label = clip(title, 24)
+    label = tab_label(s["tool"], title, icons())
     # The row appears with the report, so it needs a text by then. The next refresh completes it.
     herdr.set_tokens(pane["pane_id"], {"bg_sid": s["id"], "bg_tool": s["tool"], "bg_label": label,
                                        "bg_sort": "999",
@@ -468,25 +475,42 @@ class Watcher:
 
     def label_tabs(self, snap: dict, entries: list[dict], owners: dict[str, str]) -> None:
         """Name a tab after its session, unless you've named the tab yourself."""
+        logos = icons()
         by_tab = {e["tab"]: e for e in entries}
+        shells = {p["tab_id"]: p for p in snap["panes"]
+                  if not is_placeholder(p) and (not p.get("agent") or owners.get(p["pane_id"]) == "")}
         positions = {}
         for tab in snap["tabs"]:
             # Herdr numbers unnamed tabs by position, including tabs without an agent.
             space = tab["workspace_id"]
             positions[space] = positions.get(space, 0) + 1
-            e = by_tab.get(tab["tab_id"])
-            if not e or tab["pane_count"] != 1:
+            if tab["pane_count"] != 1:
                 continue
-            named = e["title"] != e["native"]
-            # Without a session, the title is only what the terminal says, and that changes a lot.
-            want, have = clip(e["title"] if e["session"] or named else e["tool"], 24), tab["label"]
-            default = have == str(positions[space])
-            ours = (have == e["label"] or (e["session"] and have == clip(e["native"], 24))
-                    or (default and (named or e["pane"] in owners)))
-            if ours and have != want:
+            have = tab["label"]
+            if e := by_tab.get(tab["tab_id"]):
+                pane = e["pane"]
+                ours = have in (e["label"], str(positions[space])) or (
+                    e["session"] and have == clip(e["native"], 24))
+                if not ours:
+                    continue
+                # Use the agent name while the session loads. Terminal titles change often.
+                title = e["title"] if e["session"] or e["title"] != e["native"] else e["tool"]
+                want = tab_label(e["tool"], title, logos)
+            elif p := shells.get(tab["tab_id"]):
+                # A new tab already has a label before the agent starts and gets a panel row.
+                tokens = p.get("tokens") or {}
+                if not tokens.get("bg_title") or have != tokens.get("bg_label"):
+                    continue
+                pane = p["pane_id"]
+                icon, _, want = have.partition(" ")
+                if not want or icon not in (*LOGO.values(), *SYMBOL.values(), "•"):
+                    continue
+            else:
+                continue
+            if have != want:
                 try:
-                    herdr.rpc("tab.rename", tab_id=e["tab"], label=want)
-                    herdr.set_tokens(e["pane"], {"bg_label": want})
+                    herdr.rpc("tab.rename", tab_id=tab["tab_id"], label=want)
+                    herdr.set_tokens(pane, {"bg_label": want})
                 except herdr.HerdrError:
                     pass  # closed since the snapshot
 
