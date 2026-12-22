@@ -5,13 +5,17 @@ In Greek myth, Argus was the herdsman with a hundred eyes, and some of them were
 This herdr plugin keeps an eye on your Claude Code and Codex background sessions. It shows them in the
 bottom-left agent panel and lets you answer them without leaving the pane you're in.
 
-    ▾ agent-dashboard  ✻1 ֎1
+    ▾ agent-dashboard  ✻ 1  ֎ 1
       ├ 1 ▲ ✻ Fix login flow
       │     Should I merge both PRs?
       └ 2 ● ֎ Update docs
             1h24m ↑ 58.5M ↓ 758.7k
 
-▲ needs you · ✗ failed · ● working · ✓ finished, not seen yet · ○ idle
+▲ needs you · ✗ failed · ● working · ✓ finished, not seen yet · ◉ idle · ○ inactive
+
+Idle sessions stay bright until the last turn has ended and more than eight hours have passed
+without activity. If Argus can't confirm when the turn ended, it keeps the session bright.
+The dim circle only changes the appearance of a session. It stays in the same place in the list.
 
 While a Claude or Codex session works, the line below it says how long it has been at the current turn,
 and the tokens the whole session has used: ↑ in, with what came from the cache, and ↓ out. Subagents
@@ -38,10 +42,14 @@ hidden and older ones.
 | `x`, `d` | archive, delete (Codex only); both wait for `y`, then close its panes too |
 | `m` | menu with the above |
 | `n` then `1`-`4` | new Claude, Codex, Agy or Pi in a new tab, in the current folder |
-| `/` | find, in all sessions |
+| `/` | search |
 | `t` | tree or flat; `ctrl+b A` does this from anywhere |
 | `i` | logos or plain symbols |
 | `?`, `esc` or `ctrl+a` | help, close |
+
+Search matches the folder path, original title, alias and agent name across all sessions. It ignores case.
+Use spaces to combine terms, like `app login`. Press `enter` to keep the filter or `esc` to clear it
+while typing. Press `/` again to edit the current filter.
 
 With the mouse: click selects a session or folds a project, double-click opens, right-click has the menu,
 and the wheel scrolls. herdr doesn't let plugins add a menu to the panel itself, so right-click works in

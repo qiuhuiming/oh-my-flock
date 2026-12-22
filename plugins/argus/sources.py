@@ -28,6 +28,7 @@ CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude
 CODEX_HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 CODEX_SOCK = CODEX_HOME / "app-server-control/app-server-control.sock"
 DAY = 24 * 3600
+INACTIVE_AFTER = 8 * 3600
 OPEN_IT = "Press enter to open it and answer there."
 
 
@@ -273,8 +274,10 @@ def claude_job(short: str) -> dict:
 
 
 def timestamp(iso: str | None) -> float | None:
+    if not isinstance(iso, str):
+        return None
     try:
-        return datetime.datetime.fromisoformat((iso or "").replace("Z", "+00:00")).timestamp()
+        return datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
 
@@ -295,9 +298,14 @@ def parse_claude(x: dict, job: dict | None = None) -> dict:
         note = (job.get("output") or {}).get("result") or note
     sid = x.get("sessionId") or x.get("id") or ""
     started = (x.get("startedAt") or 0) / 1000
+    updated = timestamp(job.get("updatedAt")) or started
+    ended = timestamp(job.get("lastTerminalAt"))
+    idle_since = None
+    if ended and state in ("idle", "done") and x.get("status") != "busy":
+        idle_since = max(ended, updated)
     return {"tool": "claude", "id": sid, "short": x.get("id") or sid[:8], "background": bg,
             "name": x.get("name") or sid[:8], "cwd": x.get("cwd") or "", "state": state, "menu": menu,
-            "note": clean(plain(note)).strip(), "updated": timestamp(job.get("updatedAt")) or started,
+            "note": clean(plain(note)).strip(), "updated": updated, "idle_since": idle_since,
             "ended": job.get("lastTerminalAt") or "", "started": started, "pid": x.get("pid"),
             "busy": x.get("status") == "busy", "parent": job.get("forkParentSessionId")}
 
@@ -416,6 +424,24 @@ def codex_question(client: CodexClient, thread: str, flags: list[str]) -> str:
     return f"{what}: {plain(said[-1])}" if said else what
 
 
+@lru_cache(maxsize=128)
+def codex_turn_end(path: str, size: int, mtime_ns: int) -> float | None:
+    """An unloaded thread may have stopped mid-turn. Check the tail once per log revision."""
+    with open(path, "rb") as f:
+        f.seek(max(0, size - 65536))
+        lines = f.read(65536).splitlines()
+    for line in reversed(lines):
+        event = json.loads(line)
+        if event.get("type") != "event_msg":
+            continue
+        kind = event["payload"]["type"]
+        if kind in ("task_complete", "turn_aborted"):
+            return timestamp(event.get("timestamp"))
+        if kind in ("task_started", "user_message", "agent_message"):
+            break
+    return None
+
+
 def parse_codex(t: dict, open_elsewhere: bool = False) -> dict | None:
     source = t.get("source")
     if (t.get("parentThreadId") or t.get("ephemeral") or t.get("attachedToThreadId")
@@ -431,10 +457,21 @@ def parse_codex(t: dict, open_elsewhere: bool = False) -> dict | None:
         state = {"systemError": "failed", "idle": "done", "notLoaded": "idle"}.get(
             st.get("type"), st.get("type") or "idle")
     updated = t.get("updatedAt") or t.get("createdAt") or 0
+    idle_since = t.get("updatedAt") if state == "done" else None
+    if (not open_elsewhere and st.get("type") == "notLoaded" and t.get("path")
+            and t.get("updatedAt") and time.time() - updated > INACTIVE_AFTER):
+        try:
+            stat = os.stat(t["path"])
+            ended = codex_turn_end(t["path"], stat.st_size, stat.st_mtime_ns)
+            if ended:
+                idle_since = max(ended, updated)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass  # missing or incomplete log: keep it bright
     name = t.get("name") or (t.get("preview") or "").strip().split("\n")[0] or t["id"][-8:]
     return {"tool": "codex", "id": t["id"], "short": t["id"][-8:], "background": not open_elsewhere,
             "name": name, "cwd": t.get("cwd") or "", "state": state,
             "menu": "an approval or an answer" if flags else None, "note": "", "updated": updated,
+            "idle_since": idle_since,
             "ended": "" if st.get("type") == "active" else str(updated),
             "started": t.get("createdAt") or 0, "pid": None, "busy": st.get("type") == "active",
             "parent": t.get("forkedFromId"), "log": t.get("path")}

@@ -223,7 +223,7 @@ class Rows(unittest.TestCase):
             pane("w1:p1", title="Fix login", status="done"), pane("w1:p2", "codex", bg_sid="b"),
             sessions=[session("a", "Fix login"), session("b", "Docs", state="blocked", note="Push it?", tool="codex")])
         r = self.text(entries)
-        self.assertEqual(r["w1:p1"]["bg_group"], "▾ app  ✻1 ֎1")
+        self.assertEqual(r["w1:p1"]["bg_group"], "▾ app  ✻ 1  ֎ 1")
         self.assertEqual(r["w1:p1"]["bg_title"], "├ 1 ✓ ✻ Fix login")
         self.assertIsNone(r["w1:p1"]["bg_meta"])  # the heading has the folder
         self.assertIsNone(r["w1:p1"]["bg_ask"])
@@ -240,7 +240,7 @@ class Rows(unittest.TestCase):
     def test_same_folder_name_gets_its_parent(self):
         entries, _ = shown(pane("w1:p1", title="A", cwd="/one/app"), pane("w2:p1", title="B", cwd="/two/app"),
                            sessions=[session("a", "A", "/one/app"), session("b", "B", "/two/app")])
-        self.assertEqual(list(headings(entries, panel.SYMBOL).values()), ["▾ one/app  ✻1", "▾ two/app  ✻1"])
+        self.assertEqual(list(headings(entries, panel.SYMBOL).values()), ["▾ one/app  ✻ 1", "▾ two/app  ✻ 1"])
 
     def test_flat_puts_what_needs_you_first(self):
         entries, _ = shown(pane("w1:p1", title="A"), pane("w1:p2", title="B", status="working"), pane("w1:p3", title="C"),
@@ -249,6 +249,27 @@ class Rows(unittest.TestCase):
         row = self.text(entries, False)["w1:p3"]
         self.assertEqual(row["bg_title"], "1 ▲ ✻ C")
         self.assertTrue(row["bg_meta"].endswith(" /code/app"))  # no heading there
+
+    def test_only_idle_rows_fade_after_eight_hours(self):
+        p = pane("w1:p1", "codex", "Review")
+        t = {"id": "a", "status": {"type": "idle"}, "name": "Review", "updatedAt": NOW}
+        s = sources.parse_codex(t)
+        for delta, icon in ((0, "◉"), (8 * 3600, "◉"), (8 * 3600 + 1, "○")):
+            with mock.patch.object(time, "time", return_value=NOW + delta):
+                e = panel.entry(p, s, {})
+                self.assertEqual((e["state"], e["mark"]), ("idle", mark(s)))
+                for tree in (True, False):
+                    self.assertIn(f"1 {icon} ֎ Review", self.text([e], tree)["w1:p1"]["bg_title"])
+        with mock.patch.object(time, "time", return_value=NOW + 9 * 3600):
+            for status, icon in panel.ICON.items():
+                e = panel.entry(p | {"agent_status": status}, s, {})
+                self.assertEqual(panel.status_icon(e), icon)
+                self.assertFalse(e["inactive"])
+            for recent in (sources.parse_codex(t | {"updatedAt": NOW + 9 * 3600}),
+                           sources.parse_codex(t | {"status": {"type": "active"}}),
+                           sources.parse_codex(t | {"updatedAt": None, "createdAt": NOW}),
+                           sources.parse_codex(t, open_elsewhere=True), None):
+                self.assertEqual(panel.status_icon(panel.entry(p, recent, {})), "◉")
 
     def test_usage_gets_its_own_line(self):
         entries, _ = shown(pane("w1:p1", title="A"), sessions=[session("a", "A", state="working")])
@@ -287,6 +308,15 @@ class Sources(unittest.TestCase):
             s = sources.parse_claude(base | raw)
             self.assertEqual((s["state"], s["menu"]), want)
 
+    def test_claude_start_time_alone_cannot_fade_a_session(self):
+        x = {"kind": "background", "id": "abc", "state": "done", "startedAt": 1000}
+        job = {"lastTerminalAt": "2026-12-20T01:00:00Z", "updatedAt": "2026-12-20T02:00:00Z"}
+        self.assertEqual(sources.parse_claude(x, job)["idle_since"], sources.timestamp(job["updatedAt"]))
+        for missing in ({}, {"updatedAt": job["updatedAt"]}, {"lastTerminalAt": "unknown"}):
+            self.assertIsNone(sources.parse_claude(x, missing)["idle_since"])
+        for change in ({"state": "working"}, {"state": "blocked"}, {"status": "busy"}):
+            self.assertIsNone(sources.parse_claude(x | change, job)["idle_since"])
+
     def test_claude_note(self):
         x = {"kind": "background", "id": "abc", "sessionId": "abc-1", "state": "blocked", "status": "idle"}
         self.assertEqual(sources.parse_claude(x, {"detail": "Merge **both**?"})["note"], "Merge both?")
@@ -305,6 +335,21 @@ class Sources(unittest.TestCase):
         self.assertFalse(sources.parse_codex(t, open_elsewhere=True)["background"])
         self.assertIsNone(sources.parse_codex(t | {"parentThreadId": "p"}))
         self.assertIsNone(sources.parse_codex(t | {"ephemeral": True}))
+
+    @mock.patch("time.time", return_value=NOW)
+    def test_unloaded_codex_needs_a_finished_turn(self, clock):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "log.jsonl"
+            t = {"id": "old", "path": str(path), "status": {"type": "notLoaded"}, "updatedAt": NOW - 86400}
+            self.assertIsNone(sources.parse_codex(t)["idle_since"])
+            for event, expected in (("task_complete", t["updatedAt"]), ("user_message", None),
+                                    ("task_started", None), ("turn_aborted", t["updatedAt"])):
+                with path.open("a") as f:
+                    f.write(json.dumps({"type": "event_msg", "timestamp": "2026-12-20T01:00:00Z",
+                                        "payload": {"type": event}}) + "\n")
+                self.assertEqual(sources.parse_codex(t)["idle_since"], expected)
+            path.write_text('{"type":')
+            self.assertIsNone(sources.parse_codex(t)["idle_since"])
 
     def test_codex_filters_helpers_but_keeps_independent_forks(self):
         t = {"id": "fork", "sessionId": "root", "forkedFromId": "root"}
@@ -591,6 +636,45 @@ class List(unittest.TestCase):
         self.press("a")
         self.assertEqual(self.keys(), active)
 
+    def test_idle_brightness_in_list_and_details(self):
+        self.press("a")
+        self.card.pick("claude:c")
+        e = self.card.entry()
+        for inactive, icon, row, title in ((False, "◉", "1;7", "1"), (True, "○", "2;7", "1;2")):
+            e["inactive"] = inactive
+            line = next(line for line in self.card.list_rows(90, 12) if f"{icon} C" in line)
+            self.assertTrue(line.startswith(f"\x1b[{row}m"))
+            self.assertTrue(self.card.details(e, 90, 6)[0].startswith(f"\x1b[{title}m{icon} C"))
+        self.press("a")
+        self.assertNotIn("claude:c", self.keys())
+
+    def test_search_folder_or_session_title(self):
+        store.set_alias("claude:old", "登录排查")
+        self.assertIn("/ search", "  ".join(self.plain(self.card.footer(118)[0])).split("  "))
+        self.press("/", *"/CODE/B")
+        self.assertEqual(self.keys(), ["claude:b", "claude:c", "pi:terminal:termw1:p4"])
+        self.press("ctrl+u", *"old")
+        self.assertEqual(self.keys(), ["claude:old"])
+        self.press("ctrl+u", ("paste", "/code/c 登录"), "enter")
+        self.assertEqual(self.keys(), ["claude:old"])
+        self.assertIsNone(self.card.ask)
+        self.press("/", "x")
+        self.assertEqual(self.keys(), [])
+        self.press("esc")
+        self.assertIn("/code/a", self.keys())
+        self.assertEqual(self.card.find, "")
+
+    def test_long_search_fits_in_a_narrow_list(self):
+        compact = " ".join(self.plain(self.card.screen(40, 6)[0]))
+        self.assertIn("1 ▲ A", compact)
+        self.assertIn("/ search", compact)
+        query = "/code/项目/with-a-long-folder-name"
+        self.press("/", ("paste", query))
+        lines = self.plain(self.card.screen(40, 12)[0])
+        self.assertLessEqual(max(map(text.width, lines)), 40)
+        self.assertIn("/ /code/项目", lines[0])
+        self.assertEqual(self.card.find, query)
+
     def test_same_id_in_two_tools_keeps_separate_actions(self):
         data = json.loads((store.STATE / "s.json").read_text())
         data["sessions"].append(session("a", "Codex", tool="codex", state="working"))
@@ -645,7 +729,7 @@ class List(unittest.TestCase):
         self.assertEqual((self.keys(), self.card.picked),
                          (["/code/a", "/code/b", "claude:b", "pi:terminal:termw1:p4"], "/code/a"))
         self.assertEqual(store.load("options")["folded"], ["/code/a"])
-        self.assertIn("▲1", self.card.list_rows(100, 20)[1])
+        self.assertIn("▸ a  ✻ 1  ▲ 1", self.card.list_rows(100, 20)[1])
         self.press("enter")
         self.assertIn("claude:a", self.keys())
 

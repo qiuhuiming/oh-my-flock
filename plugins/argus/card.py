@@ -40,24 +40,32 @@ KEYS = {"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "
         "\x1b[1~": "home", "\x1b[4~": "end", "\x1b[3~": "delete", "\r": "enter", "\n": "newline",
         "\x7f": "backspace", "\x08": "backspace", "\t": "tab"}
 HINTS = (("↑↓", "move"), ("←→", "fold"), ("enter", "open"), ("r", "reply"), ("e", "rename"), ("x", "archive"),
-         ("d", "delete"), ("m", "menu"), ("n", "new"), ("a", "all"), ("/", "find"), ("?", "help"))
+         ("d", "delete"), ("m", "menu"), ("n", "new"), ("a", "all"), ("/", "search"), ("?", "help"))
 HELP = """\
 ↑ ↓   move                      r   reply without opening it
 1-9   jump to that number       e   rename, only in herdr (empty = original name)
 enter open                      space   hide until something changes
 ← →   fold, unfold              x   archive, and close its panes
 a     active or all             d   delete for good, and close its panes (Codex only)
-/     find, in all of them      m   menu
+/     search                    m   menu
 t     tree or flat              n 1-4   new Claude, Codex, Agy, Pi in this folder
 i     logos or plain symbols    esc, ctrl+a   close
 
 Mouse: click selects or folds, double-click opens, right-click has the menu, the wheel scrolls.
-▲ needs you   ✗ failed   ● working   ✓ finished, not seen yet   ○ idle
-Active: all of these but idle, and the one you're in."""
+▲ needs you   ✗ failed   ● working   ✓ finished, not seen yet
+◉ idle   ○ inactive for over 8h
+Active: the first four states and the session you're in."""
 
 
 def paint(text: str, *codes: str) -> str:
     return f"\x1b[{';'.join(codes)}m{text}\x1b[0m" if codes else text
+
+
+def session_style(e: dict, title: bool = False) -> tuple[str, ...]:
+    if e["state"] == "idle" and not e["inactive"]:
+        return (BOLD,)
+    color = COLOR.get(e["state"], DIM)
+    return (BOLD, color) if title else (color,)
 
 
 def hints(w: int) -> list[str]:
@@ -701,9 +709,8 @@ class Card:
         use = self.usage(e) if w >= 80 else ""
         right += f" · {use}" if use else ""
         right += f" · {age(e['updated'])}" if e["updated"] and e["state"] != "working" else ""
-        color = COLOR.get(e["state"], DIM)
-        out = [paint(pad(f"{panel.ICON.get(e['state'], '○')} {e['title']}", w - width(right) - 1), BOLD, color)
-               + " " + paint(right, DIM)]
+        title = f"{panel.status_icon(e)} {e['title']}"
+        out = [paint(pad(title, w - width(right) - 1), *session_style(e, title=True)) + " " + paint(right, DIM)]
         was = f" · was “{e['native']}”" if e["title"] != e["native"] else ""
         out += self.where(e["cwd"], was, w)
         left = h - len(out) - 1
@@ -725,7 +732,9 @@ class Card:
         hidden, logos, folded = store.load("hidden"), panel.icons(), self.folded()
         what = f"All · {len(self.entries)}" if self.all else f"Active · {len(self.entries)}"
         more = "a shows the active ones" if self.all else "a shows all"
-        out = [paint(what, BOLD) + paint(f"   /{self.find}" if self.find else "", BLUE) + paint(f"   {more}", DIM)]
+        query = clip(f"   / {self.find}", w - width(what)) if self.find else ""
+        hint = f"   {more}" if width(what + query + "   " + more) <= w else ""
+        out = [paint(what, BOLD) + paint(query, BLUE) + paint(hint, DIM)]
         out += [paint(clip(f"Can't read {tool} sessions: {err}", w), RED) for tool, err in self.errors.items()]
         if not self.rows:
             text = "Loading…" if not self.loaded else "Nothing matches." if self.find else \
@@ -738,8 +747,8 @@ class Card:
                 text = heads[key]
                 if key in folded:
                     states = [x["state"] for x in self.entries if panel.project(x["cwd"]) == key]
-                    text = "▸" + text[1:] + "  " + " ".join(
-                        f"{panel.ICON[s]}{states.count(s)}" for s in panel.RANK if s in states)
+                    text = "▸" + text[1:] + "  " + "  ".join(
+                        f"{panel.ICON[s]} {states.count(s)}" for s in panel.RANK if s in states)
                 lines.append(paint(pad(text, w), BOLD, BLUE, *chosen))
                 continue
             flags = "hidden" if panel.is_hidden(hidden, e) else "elsewhere" \
@@ -752,11 +761,11 @@ class Card:
             tail = f"{use}  {tail}" if use else tail
             number = e.get("number", 10)
             name = ("  " if self.grouped() else "") + (f"{number} " if number < 10 else "  ") + \
-                f"{panel.ICON.get(e['state'], '○')} {e['title']}"
+                f"{panel.status_icon(e)} {e['title']}"
             if e["note"] and w > 100:
                 name = pad(name, (w - width(tail)) // 2) + "  " + e["note"]
             line = pad(name, w - width(tail) - 1) + " " + tail
-            lines.append(paint(line, COLOR.get(e["state"], DIM), *chosen))
+            lines.append(paint(line, *session_style(e), *chosen))
         room = max(1, h - len(out))
         if self.follow and self.picked in (keys := [key for key, _ in self.rows]):
             at = keys.index(self.picked)
@@ -770,7 +779,7 @@ class Card:
         kind = self.ask[0] if self.ask else None
         if kind == "line":
             _, purpose, e, line = self.ask
-            label = {"reply": "Reply: ", "alias": "Rename in herdr: ", "find": "Find: "}[purpose]
+            label = {"reply": "Reply: ", "alias": "Rename in herdr: ", "find": "Search: "}[purpose]
             tip = {"reply": "enter sends it · esc keeps it as a draft",
                    "alias": "enter saves · empty goes back to the original name · esc cancels",
                    "find": "enter keeps the filter · esc clears it"}[purpose]

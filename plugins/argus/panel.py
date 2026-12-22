@@ -22,7 +22,7 @@ from sources import DAY, collect, pane_sessions, pane_title, session_key, tool_o
 from text import clip, short_dir
 
 BLANK = "\u2800"  # renders empty but, unlike a space, survives herdr's trimming
-ICON = {"blocked": "▲", "failed": "✗", "working": "●", "done": "✓"}  # anything else is ○
+ICON = {"blocked": "▲", "failed": "✗", "working": "●", "done": "✓"}
 LOGO = {"claude": "\ue4c0", "codex": "\ue4c1", "agy": "\ue4c2", "pi": "\ue4c3"}  # Agent Icons font
 SYMBOL = {"claude": "✻", "codex": "֎", "agy": "Λ", "pi": "π"}
 RANK = {"blocked": 0, "failed": 1, "done": 2, "working": 3}
@@ -49,6 +49,10 @@ def is_hidden(hidden: dict, e: dict) -> bool:
 
 def icons() -> dict[str, str]:
     return LOGO if store.load("options").get("logos") else SYMBOL
+
+
+def status_icon(e: dict) -> str:
+    return ICON.get(e["state"], "○" if e["inactive"] else "◉")
 
 
 def tab_label(tool: str, title: str, logos: dict[str, str]) -> str:
@@ -108,9 +112,13 @@ def entry(p: dict | None, s: dict | None, names: dict, key: str | None = None) -
     if not native:
         native = (Path(cwd).name or "codex") if tool == "codex" else "New session"
     tokens = pane.get("tokens") or {}
+    # Brightness is separate from status, which also drives alerts, filtering and sorting.
+    since = (s or {}).get("idle_since")
+    inactive = (state == "idle" and status not in ICON and bool(since)
+                and time.time() - since > sources.INACTIVE_AFTER)
     return {"key": key, "session": s, "pane": pane.get("pane_id"), "tab": pane.get("tab_id"),
             "tool": tool, "title": names.get(key) or native, "native": native,
-            "cwd": cwd,
+            "cwd": cwd, "inactive": inactive,
             "state": state, "note": s["note"] if s else "", "updated": s["updated"] if s else 0,
             "mark": mark(s) if s else f"{phase(state)}:", "label": tokens.get("bg_label")}
 
@@ -155,7 +163,7 @@ def arrange(entries: list[dict], tree: bool) -> list[dict]:
 
 
 def headings(entries: list[dict], logos: dict[str, str]) -> dict[str, str]:
-    """Project -> "▾ name  ✻2 ֎1". Same-named folders get their parent's name too."""
+    """Project -> "▾ name  ✻ 2  ֎ 1". Same-named folders get their parent's name too."""
     tools: dict[str, dict[str, int]] = {}
     for e in entries:
         count = tools.setdefault(project(e["cwd"]), {})
@@ -168,7 +176,7 @@ def headings(entries: list[dict], logos: dict[str, str]) -> dict[str, str]:
         if bases.count(os.path.basename(path)) > 1:
             name = "/".join(path.rsplit("/", 2)[-2:])
         kinds = sorted(count, key=lambda t: order.index(t) if t in order else len(order))
-        out[path] = f"▾ {name}  " + " ".join(f"{logos.get(t, '•')}{count[t]}" for t in kinds)
+        out[path] = f"▾ {name}  " + "  ".join(f"{logos.get(t, '•')} {count[t]}" for t in kinds)
     return out
 
 
@@ -189,7 +197,7 @@ def rows(entries: list[dict], tree: bool, logos: dict[str, str]) -> dict[str, di
         first = n == 0 or project(entries[n - 1]["cwd"]) != here
         last = n == len(entries) - 1 or project(entries[n + 1]["cwd"]) != here
         number = str(n + 1) if n < 9 else " "
-        title = f"{number} {ICON.get(e['state'], '○')} {logos.get(e['tool'], '•')} {e['title']}"
+        title = f"{number} {status_icon(e)} {logos.get(e['tool'], '•')} {e['title']}"
         edge = BLANK + " "
         if tree:
             title = ("" if first else BLANK * 2) + ("└ " if last else "├ ") + title
