@@ -103,11 +103,14 @@ def entry(p: dict | None, s: dict | None, names: dict, key: str | None = None) -
         state = status if status in ICON else "idle"
     tool = s["tool"] if s else tool_of(pane)
     key = key or (session_key(s) if s else sources.terminal_key(pane))
-    native = s["name"] if s else pane_title(pane) or pane.get("label") or "New session"
+    cwd = (s or {}).get("cwd") or pane.get("foreground_cwd") or pane.get("cwd") or "/"
+    native = s["name"] if s else pane_title(pane) or pane.get("label")
+    if not native:
+        native = (Path(cwd).name or "codex") if tool == "codex" else "New session"
     tokens = pane.get("tokens") or {}
     return {"key": key, "session": s, "pane": pane.get("pane_id"), "tab": pane.get("tab_id"),
             "tool": tool, "title": names.get(key) or native, "native": native,
-            "cwd": (s or {}).get("cwd") or pane.get("foreground_cwd") or pane.get("cwd") or "/",
+            "cwd": cwd,
             "state": state, "note": s["note"] if s else "", "updated": s["updated"] if s else 0,
             "mark": mark(s) if s else f"{phase(state)}:", "label": tokens.get("bg_label")}
 
@@ -197,18 +200,18 @@ def rows(entries: list[dict], tree: bool, logos: dict[str, str]) -> dict[str, di
         line = {"bg_group": heads[here] if tree and first else None, "bg_title": title,
                 "bg_meta": edge + meta if meta else None, "bg_ask": ask}
         out[e["pane"]] = {k: clip(v, 76).strip() if v else None for k, v in line.items()}
-        out[e["pane"]] |= {"bg_sort": f"{n:03}", "bg_hide": None}
+        out[e["pane"]]["bg_sort"] = f"{n:03}"
     return out
 
 
 # ------------------------------------------------------------------ herdr
 
-def publish(snap: dict, entries: list[dict], leave_out: list[str], tree: bool) -> None:
+def publish(snap: dict, entries: list[dict], tree: bool) -> None:
     want = rows(entries, tree, icons())
-    want.update({pane: {"bg_hide": "1"} for pane in leave_out})
     for p in snap["panes"]:
         have = p.get("tokens") or {}
-        change = {k: v for k, v in want.get(p["pane_id"], {}).items() if have.get(k) != v}
+        row = want.get(p["pane_id"], {"bg_sort": None})
+        change = {k: v for k, v in row.items() if have.get(k) != v}
         if change:
             try:
                 herdr.set_tokens(p["pane_id"], change)
@@ -224,7 +227,7 @@ def refresh(sessions: list[dict], running: dict[str, dict]
                                        store.load("hidden"), tree)
     for e in entries:
         e["usage"] = usage.line(e["session"], True) if e["state"] == "working" else ""
-    publish(snap, entries, leave_out, tree)
+    publish(snap, entries, tree)
     return snap, entries, leave_out, owners
 
 
@@ -277,10 +280,7 @@ def place(s: dict, title: str, snap: dict, open_now: bool = False) -> str:
     pane = herdr.rpc("plugin.pane.open", plugin_id=herdr.PLUGIN, entrypoint="session", placement="tab",
                      workspace_id=space, cwd=cwd, focus=False, env=env)["plugin_pane"]["pane"]
     label = tab_label(s["tool"], title, icons())
-    # The row appears with the report, so it needs a text by then. The next refresh completes it.
-    herdr.set_tokens(pane["pane_id"], {"bg_sid": s["id"], "bg_tool": s["tool"], "bg_label": label,
-                                       "bg_sort": "999",
-                                       "bg_title": clip(f"{BLANK * 2}  {title}", 76)})
+    herdr.set_tokens(pane["pane_id"], {"bg_sid": s["id"], "bg_tool": s["tool"], "bg_label": label})
     herdr.rpc("tab.rename", tab_id=pane["tab_id"], label=label)  # before the report: alerts show it
     report(pane["pane_id"], s)
     if spare:
@@ -304,10 +304,10 @@ def key_hint() -> str:
 
 
 def set_view() -> None:
-    """Order the panel by our numbers and drop what's hidden, duplicates included."""
+    """Herdr detects agents before our first refresh. Show a row only once it has a position."""
     herdr.rpc("agent.view.set", source=herdr.SOURCE, label=key_hint(),
               sort=[{"field": {"token": "bg_sort"}, "order": "asc"}],
-              filter={"op": "not", "filter": {"op": "exists", "field": {"token": "bg_hide"}}})
+              filter={"op": "exists", "field": {"token": "bg_sort"}})
 
 
 # ------------------------------------------------------------------ archive and delete

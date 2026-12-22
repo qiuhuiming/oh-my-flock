@@ -196,6 +196,28 @@ class Rows(unittest.TestCase):
     def text(self, entries, tree=True):
         return rows(entries, tree, panel.SYMBOL)
 
+    def test_codex_startup_uses_the_folder_until_the_title_arrives(self):
+        p = pane("w1:p1", "codex", cwd="/code/app")
+        before = self.text(shown(p)[0])
+        p["terminal_title_stripped"] = "app"
+        self.assertEqual(before, self.text(shown(p)[0]))
+        self.assertIn("֎ app", before["w1:p1"]["bg_title"])
+
+    def test_sidebar_only_shows_published_rows(self):
+        with mock.patch.object(panel.herdr, "rpc") as rpc:
+            panel.set_view()
+        self.assertEqual(rpc.call_args.kwargs["filter"], {"op": "exists", "field": {"token": "bg_sort"}})
+        p = pane("w1:p1", "codex", "app")
+        with mock.patch.object(panel.herdr, "set_tokens") as send:
+            panel.publish(snapshot(p), shown(p)[0], True)
+            p["tokens"] = send.call_args.args[1]
+            self.assertEqual(p["tokens"]["bg_sort"], "000")
+            self.assertIn("֎ app", p["tokens"]["bg_title"])
+            for agent in ("codex", None):  # hidden or duplicate, then back to a shell
+                send.reset_mock()
+                panel.publish(snapshot(p | {"agent": agent}), [], True)
+                send.assert_called_once_with("w1:p1", {"bg_sort": None})
+
     def test_tree(self):
         entries, _ = shown(
             pane("w1:p1", title="Fix login", status="done"), pane("w1:p2", "codex", bg_sid="b"),
