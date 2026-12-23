@@ -1,0 +1,21 @@
+id = "local.athena"
+name = "Athena"
+version = "0.1.1"
+min_herdr_version = "0.9.0"
+description = "A read-only decision inbox for agents in this Herdr server"
+platforms = ["macos", "linux"]
+
+[[actions]]
+id = "register"
+title = "Athena: use this agent as secretary (manual review)"
+command = ["python3", "athena.py", "register"]
+
+[[actions]]
+id = "wake"
+title = "Athena: register dedicated secretary with automatic prompts (clear drafts first)"
+command = ["python3", "athena.py", "register", "--wake"]
+
+[[actions]]
+id = "stop"
+title = "Athena: stop watcher"
+command = ["python3", "athena.py", "stop"]

@@ -8,6 +8,7 @@ Skills and plugins for running a flock of coding agents: Claude Code, Codex, Ant
 | [`skills/oh-my-herdr`](skills/oh-my-herdr/SKILL.md) | The same in herdr |
 | [`skills/oh-my-jj`](skills/oh-my-jj/SKILL.md) | Jujutsu (jj) workflow for one agent or many: checkpoints, lanes, review fixups |
 | [`plugins/argus`](plugins/argus/README.md) | herdr plugin that shows Claude and Codex background sessions in the agent panel, with a list to answer, alias, archive and start them |
+| [Athena](plugins/athena/README.md) | A read-only secretary and CLI for reviewing pending decisions across Herdr agents |
 
 ## Install the skills
 
