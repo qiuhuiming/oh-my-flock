@@ -39,8 +39,8 @@ KEYS = {"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "
         "\x1bOB": "down", "\x1bOC": "right", "\x1bOD": "left", "\x1b[H": "home", "\x1b[F": "end",
         "\x1b[1~": "home", "\x1b[4~": "end", "\x1b[3~": "delete", "\r": "enter", "\n": "newline",
         "\x7f": "backspace", "\x08": "backspace", "\t": "tab"}
-HINTS = (("↑↓", "move"), ("←→", "fold"), ("enter", "open"), ("r", "reply"), ("e", "rename"), ("x", "archive"),
-         ("d", "delete"), ("m", "menu"), ("n", "new"), ("a", "all"), ("/", "search"), ("?", "help"))
+HINTS = (("↑↓", "move"), ("←→", "fold"), ("enter", "open"), ("r", "reply"), ("p", "pin"), ("e", "rename"),
+         ("x", "archive"), ("d", "delete"), ("m", "menu"), ("n", "new"), ("a", "all"), ("/", "search"), ("?", "help"))
 HELP = """\
 ↑ ↓   move                      r   reply without opening it
 1-9   jump to that number       e   rename, only in herdr (empty = original name)
@@ -50,6 +50,7 @@ a     active or all             d   delete for good, and close its panes (Codex 
 /     search                    m   menu
 t     tree or flat              n 1-4   new Claude, Codex, Agy, Pi in this folder
 i     logos or plain symbols    esc, ctrl+a   close
+p     pin or unpin this session ⭐
 
 Mouse: click selects or folds, double-click opens, right-click has the menu, the wheel scrolls.
 ▲ needs you   ✗ failed   ● working   ✓ finished, not seen yet
@@ -261,6 +262,7 @@ class Card:
         words = self.find.lower().split()
         self.entries = [e for e in panel.arrange(entries, tree) if all(
             w in f"{e['title']} {e['native']} {e['tool']} {e['cwd']}".lower() for w in words)]
+        panel.apply_pins(self.entries)
         self.rows, folded = [], self.folded()
         for e in self.entries:
             here = panel.project(e["cwd"])
@@ -448,6 +450,13 @@ class Card:
                 self.note = ("It's open in a terminal outside herdr. Answer it there.", RED)
             else:
                 self.ask = ("line", "reply", e, Line(store.load("drafts").get(e["key"], "")))
+        elif k == "p":
+            with store.edit("pins") as pins:
+                if e["key"] in pins:
+                    del pins[e["key"]]
+                else:
+                    pins[e["key"]] = True
+            self.load()
         elif k == "e":
             self.ask = ("line", "alias", e, Line(e["title"]))
         elif k == " ":
@@ -469,8 +478,8 @@ class Card:
 
     def menu(self, e: dict) -> list[tuple[str, str]]:
         hidden = panel.is_hidden(store.load("hidden"), e)
-        items = [("enter", "Open"), ("r", "Reply"), ("e", "Rename"), (" ", "Show" if hidden else "Hide"),
-                 ("x", sources.verb("archive", self.record(e)))]
+        items = [("enter", "Open"), ("r", "Reply"), ("p", "Unpin" if e["pinned"] else "Pin ⭐"),
+                 ("e", "Rename"), (" ", "Show" if hidden else "Hide"), ("x", sources.verb("archive", self.record(e)))]
         return items + ([("d", "Delete")] if e["tool"] == "codex" and e["session"] else [])
 
     def press_menu(self, k: str) -> None:
@@ -709,7 +718,7 @@ class Card:
         use = self.usage(e) if w >= 80 else ""
         right += f" · {use}" if use else ""
         right += f" · {age(e['updated'])}" if e["updated"] and e["state"] != "working" else ""
-        title = f"{panel.status_icon(e)} {e['title']}"
+        title = f"{panel.status_icon(e)} {panel.display_title(e)}"
         out = [paint(pad(title, w - width(right) - 1), *session_style(e, title=True)) + " " + paint(right, DIM)]
         was = f" · was “{e['native']}”" if e["title"] != e["native"] else ""
         out += self.where(e["cwd"], was, w)
@@ -755,13 +764,15 @@ class Card:
                 if e["session"] and not e["session"]["background"] and not e["pane"] else ""
             use = self.usage(e) if e["state"] == "working" and w >= 80 else ""
             old = age(e["updated"]) if e["updated"] and not use else ""  # one time per row is enough
-            tail = f"{pad(flags, 9)} {logos.get(e['tool'], '•')} {pad(e['tool'], 6)} " + \
-                   ("" if self.grouped() else pad(os.path.basename(e["cwd"].rstrip("/")), 18) + " ") + \
-                   f"{old:>4}"
+            tail = f"{pad(flags, 9)} {logos.get(e['tool'], '•')} {pad(e['tool'], 6)} "
             tail = f"{use}  {tail}" if use else tail
+            # Leave room for the number, status, star and name before adding the folder.
+            if not self.grouped() and w - width(tail) >= 36:
+                tail += pad(os.path.basename(e["cwd"].rstrip("/")), 18) + " "
+            tail += f"{old:>4}"
             number = e.get("number", 10)
             name = ("  " if self.grouped() else "") + (f"{number} " if number < 10 else "  ") + \
-                f"{panel.status_icon(e)} {e['title']}"
+                f"{panel.status_icon(e)} {panel.display_title(e)}"
             if e["note"] and w > 100:
                 name = pad(name, (w - width(tail)) // 2) + "  " + e["note"]
             line = pad(name, w - width(tail) - 1) + " " + tail

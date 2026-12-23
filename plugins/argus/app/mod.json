@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Argus · TUI",
+  "palette": [
+    { "title": "Argus · TUI", "command": "mod.open", "args": { "name": "argus" }, "words": "agents status" }
+  ]
+}

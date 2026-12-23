@@ -23,6 +23,7 @@ from text import clip, short_dir
 
 BLANK = "\u2800"  # renders empty but, unlike a space, survives herdr's trimming
 ICON = {"blocked": "▲", "failed": "✗", "working": "●", "done": "✓"}
+PIN = "⭐ "
 LOGO = {"claude": "\ue4c0", "codex": "\ue4c1", "agy": "\ue4c2", "pi": "\ue4c3"}  # Agent Icons font
 SYMBOL = {"claude": "✻", "codex": "֎", "agy": "Λ", "pi": "π"}
 RANK = {"blocked": 0, "failed": 1, "done": 2, "working": 3}
@@ -51,15 +52,25 @@ def icons() -> dict[str, str]:
     return LOGO if store.load("options").get("logos") else SYMBOL
 
 
+def apply_pins(entries: list[dict]) -> None:
+    pins = store.load("pins")
+    for e in entries:
+        e["pinned"] = e["key"] in pins
+
+
+def display_title(e: dict) -> str:
+    return (PIN if e.get("pinned") else "") + e["title"]
+
+
 def status_icon(e: dict) -> str:
     return ICON.get(e["state"], "○" if e["inactive"] else "◉")
 
 
-def tab_label(tool: str, title: str, logos: dict[str, str]) -> str:
-    """Keep the icon inside the tab's 24 cells and out of the saved session name."""
+def tab_label(tool: str, title: str, logos: dict[str, str], pinned: bool = False) -> str:
+    """Keep the star and icon inside the tab's 24 cells and out of the saved session name."""
     for style in (SYMBOL, LOGO):
         title = title.removeprefix(style.get(tool, "•") + " ")
-    return clip(f"{logos.get(tool, '•')} {title}", 24)
+    return clip(f"{PIN if pinned else ''}{logos.get(tool, '•')} {title}", 24)
 
 
 def tree_enabled() -> bool:
@@ -117,6 +128,7 @@ def entry(p: dict | None, s: dict | None, names: dict, key: str | None = None) -
     inactive = (state == "idle" and status not in ICON and bool(since)
                 and time.time() - since > sources.INACTIVE_AFTER)
     return {"key": key, "session": s, "pane": pane.get("pane_id"), "tab": pane.get("tab_id"),
+            "terminal": pane.get("terminal_id"), "placeholder": is_placeholder(pane) and not is_live(pane),
             "tool": tool, "title": names.get(key) or native, "native": native,
             "cwd": cwd, "inactive": inactive,
             "state": state, "note": s["note"] if s else "", "updated": s["updated"] if s else 0,
@@ -197,7 +209,7 @@ def rows(entries: list[dict], tree: bool, logos: dict[str, str]) -> dict[str, di
         first = n == 0 or project(entries[n - 1]["cwd"]) != here
         last = n == len(entries) - 1 or project(entries[n + 1]["cwd"]) != here
         number = str(n + 1) if n < 9 else " "
-        title = f"{number} {status_icon(e)} {logos.get(e['tool'], '•')} {e['title']}"
+        title = f"{number} {status_icon(e)} {logos.get(e['tool'], '•')} {display_title(e)}"
         edge = BLANK + " "
         if tree:
             title = ("" if first else BLANK * 2) + ("└ " if last else "├ ") + title
@@ -233,6 +245,7 @@ def refresh(sessions: list[dict], running: dict[str, dict]
     snap, tree = herdr.snapshot(), tree_enabled()
     entries, leave_out, owners = build(snap, sessions, running, store.load("aliases"),
                                        store.load("hidden"), tree)
+    apply_pins(entries)
     for e in entries:
         e["usage"] = usage.line(e["session"], True) if e["state"] == "working" else ""
     publish(snap, entries, tree)
@@ -287,7 +300,8 @@ def place(s: dict, title: str, snap: dict, open_now: bool = False) -> str:
         env["ARGUS_OPEN"] = "1"
     pane = herdr.rpc("plugin.pane.open", plugin_id=herdr.PLUGIN, entrypoint="session", placement="tab",
                      workspace_id=space, cwd=cwd, focus=False, env=env)["plugin_pane"]["pane"]
-    label = tab_label(s["tool"], title, icons())
+    pinned = session_key(s) in store.load("pins")
+    label = tab_label(s["tool"], title, icons(), pinned)
     herdr.set_tokens(pane["pane_id"], {"bg_sid": s["id"], "bg_tool": s["tool"], "bg_label": label})
     herdr.rpc("tab.rename", tab_id=pane["tab_id"], label=label)  # before the report: alerts show it
     report(pane["pane_id"], s)
@@ -393,6 +407,8 @@ class Watcher:
         self.tracked: dict[str, tuple[str, str | None, bool]] = {}  # pane -> (session, workspace, keep closed)
         self.polls, self.since = 0, {}  # session -> poll at which it lost its pane, or vanished
         self.told: dict[str, tuple] = {}  # pane -> what it showed and what we last reported
+        self.app_panel = None
+        self.app_poll = 0
 
     @property
     def sessions(self) -> list[dict]:
@@ -428,8 +444,29 @@ class Watcher:
             return False
         return self.polls - self.since.setdefault(key, self.polls) >= 1
 
+    def share_panel(self, entries: list[dict]) -> None:
+        """Mirror just the visible rows for Herdr App. A new poll doubles as a heartbeat."""
+        folder = store.STATE / "app"
+        if not folder.is_dir():
+            return
+        rows = [{"terminal": e["terminal"], "placeholder": e["placeholder"],
+                 "tool": e["tool"], "title": clip(display_title(e), 240), "state": e["state"],
+                 "inactive": e["inactive"], "question": clip(question(e), 600),
+                 "project": Path(project(e["cwd"])).name or "/"} for e in entries]
+        if rows == self.app_panel and self.polls == self.app_poll:
+            return
+        try:
+            store.write(folder / server_file("panel").name, json.dumps(
+                {"at": time.time(), "socket": herdr.SOCKET, "rows": rows, "errors": list(self.errors)},
+                ensure_ascii=False))
+        except OSError:
+            # The optional display must not interrupt the TUI. Retry on the next poll.
+            pass
+        self.app_panel, self.app_poll = rows, self.polls
+
     def tick(self) -> None:
         snap, entries, leave_out, owners = refresh(self.sessions, self.running)
+        self.share_panel(entries)
         panes = {p["pane_id"]: p for p in snap["panes"]}
         known = {session_key(s): s for s in self.sessions}
         places = {pane: owners.get(pane) or f'{tool_of(p)}:{p["tokens"]["bg_sid"]}'
@@ -532,14 +569,14 @@ class Watcher:
                     continue
                 # Use the agent name while the session loads. Terminal titles change often.
                 title = e["title"] if e["session"] or e["title"] != e["native"] else e["tool"]
-                want = tab_label(e["tool"], title, logos)
+                want = tab_label(e["tool"], title, logos, e["pinned"])
             elif p := shells.get(tab["tab_id"]):
                 # A new tab already has a label before the agent starts and gets a panel row.
                 tokens = p.get("tokens") or {}
                 if not tokens.get("bg_title") or have != tokens.get("bg_label"):
                     continue
                 pane = p["pane_id"]
-                icon, _, want = have.partition(" ")
+                icon, _, want = have.removeprefix(PIN).partition(" ")
                 if not want or icon not in (*LOGO.values(), *SYMBOL.values(), "•"):
                     continue
             else:

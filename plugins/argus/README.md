@@ -6,7 +6,7 @@ This herdr plugin keeps an eye on your Claude Code and Codex background sessions
 bottom-left agent panel and lets you answer them without leaving the pane you're in.
 
     ▾ agent-dashboard  ✻ 1  ֎ 1
-      ├ 1 ▲ ✻ Fix login flow
+      ├ 1 ▲ ✻ ⭐ Fix login flow
       │     Should I merge both PRs?
       └ 2 ● ֎ Update docs
             1h24m ↑ 58.5M ↓ 758.7k
@@ -37,6 +37,7 @@ hidden and older ones.
 | `enter` | open it, in its existing tab if it has one |
 | `a` | active or all |
 | `r` | reply without opening it |
+| `p` | pin or unpin the selected session ⭐ |
 | `e` | rename, kept only in herdr; empty goes back to the original name |
 | `space` | hide it until something changes |
 | `x`, `d` | archive, delete (Codex only); both wait for `y`, then close its panes too |
@@ -56,6 +57,9 @@ and the wheel scrolls. herdr doesn't let plugins add a menu to the panel itself,
 the list only.
 
 `option+1` to `option+9` open a session directly, without the list.
+
+Pinning adds ⭐ next to the session name in the panel, list and single-pane tabs named by Argus.
+It stays until you press `p` again. It leaves the status, order and visibility alone.
 
 ## Set up
 
@@ -104,6 +108,38 @@ The font holds the Claude, Codex, Antigravity and Pi logos. They belong to their
 - A reply that can't be confirmed is kept, and `r` brings it back.
 - A session open in several panes is listed once.
 
+## Show TUI agents in Herdr App
+
+The optional [Argus mod](app/main.js) mirrors the TUI panel on the same Mac. Keep the TUI
+server and Argus running. Click a row to open the original terminal in an interactive app
+tab. Click again to focus that tab. Input goes to the original program. If you see an Argus
+placeholder card, press Enter there to open it. The mod never sends Enter for you.
+Press Ctrl+B then Q to detach. Closing the app tab also leaves the original TUI process running.
+
+With the default plugin state directory, run these from the Argus folder for a first install:
+
+```sh
+mkdir -m 700 ~/.local/state/herdr/plugins/local.argus/app
+mkdir ~/.config/herdr-app/mods/argus
+cp app/main.js app/mod.json ~/.config/herdr-app/mods/argus/
+herdr-app check ~/.config/herdr-app/mods/argus
+```
+
+Open **Argus · TUI** from the app's command palette. For a permanent sidebar, duplicate
+the main layout and add a block with `"content": {"mod":"argus"}` under `sidebar-lists`.
+For multiple servers, select one by adding `"props":{"server":"<suffix>"}` inside
+`content`, using the suffix of `app/panel-<suffix>.json`. Without a selection the mod
+expects exactly one file. Switch back to the original layout to hide the sidebar copy.
+
+The watcher publishes visible titles, project names, tools, status, terminal IDs, the TUI
+socket path and question or failure previews in that private directory. Only a click starts
+`~/.local/bin/herdr terminal attach` through the local app core, with no forced takeover.
+The watcher writes on changes and every poll. The mod checks
+once a second and marks data stale after 15 seconds. Click the count to hide idle sessions.
+Hover a title for details. Click a blocked agent to see the prompt in its terminal.
+The last snapshot remains on disk. Move the state directory's `app` subfolder aside to
+stop publishing.
+
 ## Session matching
 
 Argus uses the agent kind and the conversation ID together. It keeps a binding across a missing
@@ -129,7 +165,7 @@ unique title in the same folder.
 | `usage.py`, `repo.py` | time and tokens from the sessions' logs, and what git says about a folder |
 | `herdr.py`, `store.py`, `text.py` | herdr's socket, saved state, fitting text |
 
-Aliases, hidden sessions and unsent replies are in `~/.local/state/herdr/plugins/local.argus/`. If
+Aliases, pins, hidden sessions and unsent replies are in `~/.local/state/herdr/plugins/local.argus/`. If
 the panel stops updating, look at `last-error.txt` there.
 
 Tests, which touch no real session: `python3 -m unittest`

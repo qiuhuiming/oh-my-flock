@@ -1,4 +1,4 @@
-"""What the plugin remembers: aliases, hidden sessions, unsent replies and view options."""
+"""What the plugin remembers: aliases, pins, hidden sessions, unsent replies and view options."""
 from __future__ import annotations
 
 import contextlib

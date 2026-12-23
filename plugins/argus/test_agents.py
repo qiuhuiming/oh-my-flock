@@ -759,7 +759,7 @@ class List(unittest.TestCase):
         self.press(("mouse", "right", 9, y), ("mouse", None, 9, y))
         self.assertEqual((self.card.picked, self.card.ask[0]), ("claude:b", "menu"))
         row, col, *_ = self.card.box
-        self.press(("mouse", "left", col + 2, row + 5), ("mouse", None, col + 2, row + 5))
+        self.press(("mouse", "left", col + 2, row + 6), ("mouse", None, col + 2, row + 6))
         self.assertEqual((self.card.ask[0], self.card.ask[1], self.card.ask[2]["key"]),
                          ("confirm", "archive", "claude:b"))
         self.press("y")
@@ -819,6 +819,39 @@ class List(unittest.TestCase):
                             tokens={"bg_label": "Λ agy"})
         rpc.assert_any_call("pane.send_input", pane_id="w1:p5", text="agy", keys=["enter"])
 
+    def test_pin_keeps_the_alert_and_name(self):
+        before = self.keys()
+        self.press("p")
+        self.assertEqual((self.keys(), self.card.picked), (before, "claude:a"))
+        lines = self.plain(self.card.screen(120, 40)[0])
+        self.assertEqual(sum("▲ ⭐ A" in line for line in lines), 2)  # row and details
+        self.press("e")
+        self.assertEqual(self.card.ask[3].text, "A")
+        self.press("esc", "t")
+        self.assertIn("▲ ⭐ A", self.plain(self.card.list_rows(80, 10))[1])
+        self.assertIn(("p", "Unpin"), self.card.menu(self.card.entry()))
+        self.press("m", "p")
+        self.assertEqual(store.load("pins"), {})
+        self.assertFalse(self.card.entry()["pinned"])
+
+    def test_pin_from_menu_survives_reopening_the_list(self):
+        self.press(("mouse", "right", 9, self.line("claude:b")))
+        row, col, *_ = self.card.box
+        self.press(("mouse", "left", col + 2, row + 3))
+        self.press("a")
+        self.card.pick("claude:old")
+        self.press("p")
+        reopened = card.Card("w1:p4")
+        reopened.show_all(True)
+        self.assertEqual([e["key"] for e in reopened.entries if e["pinned"]], ["claude:b", "claude:old"])
+
+    def test_pin_fits_in_a_narrow_flat_list(self):
+        store.set_alias("claude:a", "登录异常排查" * 10)
+        self.press("p", "t")
+        lines = self.plain(self.card.screen(40, 12)[0])
+        self.assertIn("1 ▲ ⭐ 登录", lines[1])
+        self.assertLessEqual(max(map(text.width, lines)), 40)
+
     def test_rename(self):
         self.assertIn("e rename", self.plain(card.hints(120))[0])
         for keys in (("e",), ("m", "e")):
@@ -875,6 +908,51 @@ class Upkeep(unittest.TestCase):
         for s in sessions:
             w.found[s["tool"]].append(s | {"updated": time.time()})
         return w
+
+    def test_app_mirrors_visible_panel_without_conversation_data(self):
+        w = self.watcher(session("a", "Docs", state="blocked", note="改标题吗？"),
+                         session("b", "Test", note="private result"))
+        store.set_alias("claude:a", "Readme")
+        with store.edit("pins") as pins:
+            pins["claude:a"] = True
+        snap = snapshot(pane("w1:p1", bg_sid="a"), pane("w1:p2", bg_sid="a", focused=True),
+                        pane("w1:p3", bg_sid="b"), pane("w1:p4", "pi", "Build", status="working"))
+        for i, p in enumerate(snap["panes"], 1):
+            p["terminal_id"] = f"term_{i}"
+        path = store.STATE / "app" / panel.server_file("panel").name
+        self.tick(w, snap)
+        self.assertFalse(path.exists())
+        path.parent.mkdir()
+        self.tick(w, snap)
+        data = json.loads(path.read_text())
+        self.assertEqual([(r["title"], r["state"], r["question"]) for r in data["rows"]],
+                         [("⭐ Readme", "blocked", "改标题吗？"), ("Test", "idle", ""),
+                          ("Build", "working", "")])
+        self.assertNotIn("private result", path.read_text())
+        self.assertNotIn("/code/", path.read_text())
+        self.assertNotIn("w1:p", path.read_text())
+        self.assertEqual([r["terminal"] for r in data["rows"]], ["term_2", "term_3", "term_4"])
+        self.assertEqual([r["placeholder"] for r in data["rows"]], [True, True, False])
+        self.assertEqual(data["socket"], panel.herdr.SOCKET)
+        snap["panes"][1]["tokens"]["bg_live"] = "1"
+        self.tick(w, snap)
+        self.assertFalse(json.loads(path.read_text())["rows"][0]["placeholder"])
+        self.tick(w, snapshot())
+        self.assertEqual(json.loads(path.read_text())["rows"], [])
+
+    def test_app_heartbeat_and_write_failure(self):
+        w = self.watcher()
+        (store.STATE / "app").mkdir()
+        with mock.patch.object(store, "write", side_effect=OSError) as write:
+            w.share_panel([])
+            w.share_panel([])
+            self.assertEqual(write.call_count, 1)
+        w.polls += 1
+        w.errors["claude"] = "private details"
+        w.share_panel([])
+        data = json.loads((store.STATE / "app" / panel.server_file("panel").name).read_text())
+        self.assertEqual(data["errors"], ["claude"])
+        self.assertGreater(data["at"], 0)
 
     def test_manual_codex_before_and_after_the_first_message(self):
         w = self.watcher()
@@ -1148,6 +1226,30 @@ class Upkeep(unittest.TestCase):
             tab["label"] = p["tokens"]["bg_label"] = label
             self.assertEqual(self.tick(w, snap), [])
         self.assertEqual(w.sessions[0]["name"], "Plan")
+
+    def test_pin_tracks_the_session_across_states_and_tools(self):
+        w = self.watcher(session("a", "Plan"), session("a", "Review", tool="codex"))
+        with store.edit("pins") as pins:
+            pins["claude:a"] = True
+        p = pane("w1:p1", title="Plan", bg_title="Plan")
+        snap = snapshot(p)
+        tab = snap["tabs"][0]
+        for status, icon in panel.ICON.items():
+            p["agent_status"] = status
+            with mock.patch.object(panel.herdr, "set_tokens") as tokens:
+                calls = self.tick(w, snap)
+            row = tokens.call_args_list[0].args[1]["bg_title"]
+            self.assertIn(f"1 {icon} ✻ ⭐ Plan", row)
+            if tab["label"] == "1":
+                self.assertEqual(calls, [("tab.rename", {"tab_id": "w1:t1", "label": "⭐ ✻ Plan"})])
+                tab["label"] = p["tokens"]["bg_label"] = "⭐ ✻ Plan"
+            else:
+                self.assertEqual(calls, [])
+        p["agent"] = None
+        self.assertEqual(self.tick(w, snap), [("tab.rename", {"tab_id": "w1:t1", "label": "Plan"})])
+        p.update(agent="codex", terminal_title_stripped="Review | app")
+        self.assertEqual(self.tick(w, snap), [("tab.rename", {"tab_id": "w1:t1", "label": "֎ Review"})])
+        self.assertLessEqual(text.width(panel.tab_label("codex", "长" * 30, panel.LOGO, True)), 24)
 
     def test_tab_icon_fits_with_a_long_alias_and_appears_once(self):
         w = self.watcher(session("a", "Plan"))
