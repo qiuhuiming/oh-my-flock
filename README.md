@@ -1,6 +1,6 @@
 # oh-my-flock
 
-Skills and plugins for running a flock of coding agents: Claude Code, Codex, Antigravity (`agy`) and Pi.
+Skills, plugins and extensions for running a flock of coding agents: Claude Code, Codex, Antigravity (`agy`) and Pi.
 
 | What | What it does |
 |---|---|
@@ -10,6 +10,7 @@ Skills and plugins for running a flock of coding agents: Claude Code, Codex, Ant
 | [`skills/context-entropy-reduction`](skills/context-entropy-reduction/SKILL.md) | Prunes redundant or stale agent instructions while keeping explicit rules and context agents cannot infer |
 | [`plugins/argus`](plugins/argus/README.md) | herdr plugin that shows Claude and Codex background sessions in the agent panel, with a list to answer, alias, archive and start them |
 | [Athena](plugins/athena/README.md) | A read-only secretary and CLI for reviewing pending decisions across Herdr agents |
+| [`extensions/blackwall`](extensions/blackwall/README.md) | Pi extension that makes an Orca bot a coordinator: no shell or code edits, Orca commands only, typed questions to its owner |
 
 ## Install the skills
 
@@ -30,6 +31,10 @@ Both only start when you call them by name, for example `/oh-my-herdr <task>` in
 ## Install the herdr plugin
 
 See [its README](plugins/argus/README.md#set-up).
+
+## Install the Pi extension
+
+See [its README](extensions/blackwall/README.md#set-up).
 
 ## License
 
